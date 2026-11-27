@@ -6,7 +6,7 @@ import {
   TimetableCourse,
   Semester,
   DayOfWeek,
-  parseRawTextToSchedule,
+  ParsedSyllabusResult,
 } from "@/lib/scheduler";
 
 const SAMPLE_EVENTS: CalendarEvent[] = [
@@ -99,13 +99,19 @@ export default function Home() {
   const [activeTab, setActiveTab] = useState<"calendar" | "timetable">("calendar");
   const [semester, setSemester] = useState<Semester>("後期");
   const [currentYear, setCurrentYear] = useState(2026);
-  const [currentMonth, setCurrentMonth] = useState(11); // 初期表示：2026年11月
+  const [currentMonth, setCurrentMonth] = useState(11);
 
   const [events, setEvents] = useState<CalendarEvent[]>(SAMPLE_EVENTS);
   const [courses, setCourses] = useState<TimetableCourse[]>(SAMPLE_COURSES);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<{
+    type: "info" | "success" | "error";
+    text: string;
+  }>({
+    type: "info",
+    text: "シラバスや連絡文をコピペしてボタンを押すと、Gemini AIが自動仕分けします",
+  });
 
-  // 前期/後期タブ切り替え時に表示月も連動させる
   const handleSemesterChange = (nextSemester: Semester) => {
     setSemester(nextSemester);
     if (nextSemester === "前期") {
@@ -117,40 +123,64 @@ export default function Home() {
     }
   };
 
-  // AIテキスト自動仕分け実行
-  const handleAnalyzeText = () => {
-    if (!rawText.trim()) return;
-    const parsed = parseRawTextToSchedule(rawText);
+  // Gemini AI API を呼び出して自動仕分け実行
+  const handleAnalyzeText = async () => {
+    if (!rawText.trim() || isAnalyzing) return;
 
-    if (parsed.calendarEvents.length > 0) {
-      setEvents((prev) => [...prev, ...parsed.calendarEvents]);
-    }
-    if (parsed.timetableCourses.length > 0) {
-      setCourses((prev) => {
-        const updated = [...prev];
-        for (const newCourse of parsed.timetableCourses) {
-          const idx = updated.findIndex(
-            (c) =>
-              c.semester === newCourse.semester &&
-              c.day === newCourse.day &&
-              c.period === newCourse.period
-          );
-          if (idx >= 0) updated[idx] = newCourse;
-          else updated.push(newCourse);
-        }
-        return updated;
+    setIsAnalyzing(true);
+    setStatusMsg({ type: "info", text: "🤖 Gemini AI が文章を解析・仕分け中です..." });
+
+    try {
+      const res = await fetch("/api/parse", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rawText }),
       });
-    }
 
-    setStatusMsg(
-      `自動仕分け完了：カレンダー日程 ${parsed.calendarEvents.length}件、時間割科目 ${parsed.timetableCourses.length}件 を格納しました！`
-    );
-    setRawText("");
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "解析に失敗しました");
+      }
+
+      const parsed = data as ParsedSyllabusResult;
+
+      if (parsed.calendarEvents.length > 0) {
+        setEvents((prev) => [...prev, ...parsed.calendarEvents]);
+      }
+      if (parsed.timetableCourses.length > 0) {
+        setCourses((prev) => {
+          const updated = [...prev];
+          for (const newCourse of parsed.timetableCourses) {
+            const idx = updated.findIndex(
+              (c) =>
+                c.semester === newCourse.semester &&
+                c.day === newCourse.day &&
+                c.period === newCourse.period
+            );
+            if (idx >= 0) updated[idx] = newCourse;
+            else updated.push(newCourse);
+          }
+          return updated;
+        });
+      }
+
+      setStatusMsg({
+        type: "success",
+        text: `✨ AI仕分け完了：カレンダー日程 ${parsed.calendarEvents.length}件、時間割科目 ${parsed.timetableCourses.length}件 を格納しました！`,
+      });
+      setRawText("");
+    } catch (err) {
+      setStatusMsg({
+        type: "error",
+        text: `⚠️ エラー: ${err instanceof Error ? err.message : "通信に失敗しました"}`,
+      });
+    } finally {
+      setIsAnalyzing(false);
+    }
   };
 
-  // カレンダーグリッド生成用計算
   const daysInMonth = new Date(currentYear, currentMonth, 0).getDate();
-  const firstDayOfWeek = new Date(currentYear, currentMonth - 1, 1).getDay(); // 0:日〜6:土
+  const firstDayOfWeek = new Date(currentYear, currentMonth - 1, 1).getDay();
   const calendarCells: (number | null)[] = [
     ...Array(firstDayOfWeek).fill(null),
     ...Array.from({ length: daysInMonth }, (_, i) => i + 1),
@@ -171,11 +201,16 @@ export default function Home() {
     <main className="min-h-screen bg-slate-50 text-slate-800 p-4 md:p-8">
       <div className="max-w-6xl mx-auto space-y-6">
         {/* ヘッダー */}
-        <header className="border-b border-slate-200 pb-4">
-          <h1 className="text-2xl font-bold text-indigo-700">AI-Scheduler</h1>
-          <p className="text-sm text-slate-500">
-            シラバスや学校連絡をコピペするだけで、AIが「カレンダー」と「時間割」に自動仕分けする学生向けプラットフォーム
-          </p>
+        <header className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-200 pb-4 gap-2">
+          <div>
+            <h1 className="text-2xl font-bold text-indigo-700">AI-Scheduler</h1>
+            <p className="text-sm text-slate-500">
+              シラバスや学校連絡をコピペするだけで、AIが「カレンダー」と「時間割」に自動仕分けする学生向けプラットフォーム
+            </p>
+          </div>
+          <span className="inline-block bg-indigo-100 text-indigo-800 text-xs font-bold px-3 py-1 rounded-full self-start sm:self-auto">
+            Gemini 2.5 Flash 搭載
+          </span>
         </header>
 
         {/* AIテキスト入力スペース */}
@@ -188,29 +223,39 @@ export default function Home() {
               type="button"
               onClick={() =>
                 setRawText(
-                  "科目名：人工知能概論\n木曜2限 2単位\n評価基準：期末試験50%、レポート課題50%\n11月29日 第3回レポート課題提出期限\n12月05日 第10回オンデマンド日程（録画配信）\n1月21日 期末テスト日程"
+                  "【シラバス情報】\n講義名: 人工知能概論（後期・木曜2限・2単位）\n成績評価基準: 期末筆記試験 50%、中間レポート課題 30%、毎回の小テスト 20%\n\n【先生からの連絡】\n皆さんお疲れ様です。来週11月29日までに第3回レポート課題をLMSに提出してください。また、12月5日の講義回は学会出張のためオンデマンド動画配信となります。なお、期末テストは1月21日の授業時間内に実施します。"
                 )
               }
               className="text-xs text-indigo-600 hover:underline self-start sm:self-auto"
             >
-              サンプルのシラバス文を入力欄にセットする
+              長文のシラバス＆連絡メール例をセットする
             </button>
           </div>
           <textarea
-            className="w-full h-28 p-3 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            placeholder="ここにシラバスや講義の連絡文をそのまま貼り付けてください（科目名・単位数・評価基準・課題期限・テスト日程・オンデマンド日程などを自動判別します）"
+            className="w-full h-32 p-3 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            placeholder="ここにシラバスや講義の連絡メールをそのまま貼り付けてください（定型文でなくてもAIが文脈を読み取って自動判別します）"
             value={rawText}
             onChange={(e) => setRawText(e.target.value)}
+            disabled={isAnalyzing}
           />
           <div className="mt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div className="text-xs text-emerald-700 font-medium">
-              {statusMsg ?? "コピペしてボタンを押すと、下の2つのタブへ自動振り分けされます"}
+            <div
+              className={`text-xs font-medium ${
+                statusMsg.type === "error"
+                  ? "text-rose-600"
+                  : statusMsg.type === "success"
+                  ? "text-emerald-700"
+                  : "text-slate-500"
+              }`}
+            >
+              {statusMsg.text}
             </div>
             <button
               onClick={handleAnalyzeText}
-              className="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold px-5 py-2.5 rounded-lg transition shadow-sm"
+              disabled={isAnalyzing || !rawText.trim()}
+              className="bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white text-sm font-bold px-5 py-2.5 rounded-lg transition shadow-sm"
             >
-              AIで自動仕分け・格納する
+              {isAnalyzing ? "AI解析中..." : "AIで自動仕分け・格納する"}
             </button>
           </div>
         </section>
@@ -239,11 +284,10 @@ export default function Home() {
           </button>
         </div>
 
-        {/* タブ1：カレンダー（前期 / 後期 切り替え ＋ 3種別表示） */}
+        {/* タブ1：カレンダー */}
         {activeTab === "calendar" && (
           <section className="bg-white p-5 rounded-b-xl rounded-tr-xl shadow-sm border border-slate-200 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-4">
-              {/* 前期 / 後期 切り替えボタン */}
               <div className="inline-flex rounded-lg bg-slate-100 p-1">
                 {(["前期", "後期"] as Semester[]).map((sem) => (
                   <button
@@ -260,7 +304,6 @@ export default function Home() {
                 ))}
               </div>
 
-              {/* 月送りコントロール */}
               <div className="flex items-center gap-3">
                 <button
                   onClick={() => {
@@ -293,7 +336,6 @@ export default function Home() {
                 </button>
               </div>
 
-              {/* 凡例 */}
               <div className="flex flex-wrap items-center gap-3 text-xs">
                 <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border-l-2 border-amber-500">
                   課題期限
@@ -307,7 +349,6 @@ export default function Home() {
               </div>
             </div>
 
-            {/* 月間カレンダーグリッド */}
             <div className="overflow-x-auto">
               <table className="w-full border-collapse table-fixed min-w-[640px]">
                 <thead>
@@ -386,7 +427,7 @@ export default function Home() {
           </section>
         )}
 
-        {/* タブ2：時間割（科目名・単位数・評価基準） */}
+        {/* タブ2：時間割 */}
         {activeTab === "timetable" && (
           <section className="bg-white p-5 rounded-b-xl rounded-tr-xl shadow-sm border border-slate-200 space-y-4">
             <div className="flex items-center justify-between">
