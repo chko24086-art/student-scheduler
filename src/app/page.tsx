@@ -1,13 +1,24 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   CalendarEvent,
+  CalendarCategory,
   TimetableCourse,
   Semester,
   DayOfWeek,
   ParsedSyllabusResult,
 } from "@/lib/scheduler";
+import {
+  buildGoogleCalendarEventUrl,
+  buildGoogleCalendarCourseUrl,
+  generateICSContent,
+} from "@/lib/googleCalendar";
+
+const STORAGE_KEYS = {
+  EVENTS: "ai_scheduler_events_v1",
+  COURSES: "ai_scheduler_courses_v1",
+};
 
 const SAMPLE_EVENTS: CalendarEvent[] = [
   {
@@ -93,24 +104,59 @@ const SAMPLE_COURSES: TimetableCourse[] = [
 
 const DAYS: DayOfWeek[] = ["月", "火", "水", "木", "金"];
 const PERIODS = [1, 2, 3, 4, 5];
+const CATEGORIES: CalendarCategory[] = ["課題期限", "テスト日程", "オンデマンド日程"];
 
 export default function Home() {
   const [rawText, setRawText] = useState("");
   const [activeTab, setActiveTab] = useState<"calendar" | "timetable">("calendar");
   const [semester, setSemester] = useState<Semester>("後期");
   const [currentYear, setCurrentYear] = useState(2026);
-  const [currentMonth, setCurrentMonth] = useState(11);
+  const [currentMonth, setCurrentMonth] = useState(12);
 
   const [events, setEvents] = useState<CalendarEvent[]>(SAMPLE_EVENTS);
   const [courses, setCourses] = useState<TimetableCourse[]>(SAMPLE_COURSES);
+  const [isStorageLoaded, setIsStorageLoaded] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{
     type: "info" | "success" | "error";
     text: string;
   }>({
     type: "info",
-    text: "シラバスや連絡文をコピペしてボタンを押すと、Gemini AIが自動仕分けします",
+    text: "シラバスや連絡文をコピペしてボタンを押すと、AIが自動仕分け＆ブラウザ保存します",
   });
+
+  // 科目編集・新規追加モーダル用 state
+  const [editingCourse, setEditingCourse] = useState<TimetableCourse | null>(null);
+  const [isNewCourse, setIsNewCourse] = useState(false);
+
+  // カレンダー予定編集・新規追加モーダル用 state
+  const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
+  const [isNewEvent, setIsNewEvent] = useState(false);
+
+  // 初回マウント時に localStorage からデータを復元
+  useEffect(() => {
+    try {
+      const savedEvents = localStorage.getItem(STORAGE_KEYS.EVENTS);
+      const savedCourses = localStorage.getItem(STORAGE_KEYS.COURSES);
+      if (savedEvents !== null) setEvents(JSON.parse(savedEvents));
+      if (savedCourses !== null) setCourses(JSON.parse(savedCourses));
+    } catch (e) {
+      console.error("Failed to load schedule from localStorage:", e);
+    } finally {
+      setIsStorageLoaded(true);
+    }
+  }, []);
+
+  // events / courses が変更されるたびに localStorage へ自動保存
+  useEffect(() => {
+    if (!isStorageLoaded) return;
+    try {
+      localStorage.setItem(STORAGE_KEYS.EVENTS, JSON.stringify(events));
+      localStorage.setItem(STORAGE_KEYS.COURSES, JSON.stringify(courses));
+    } catch (e) {
+      console.error("Failed to save schedule to localStorage:", e);
+    }
+  }, [events, courses, isStorageLoaded]);
 
   const handleSemesterChange = (nextSemester: Semester) => {
     setSemester(nextSemester);
@@ -119,8 +165,166 @@ export default function Home() {
       setCurrentMonth(6);
     } else {
       setCurrentYear(2026);
-      setCurrentMonth(11);
+      setCurrentMonth(12);
     }
+  };
+
+  // Googleカレンダー一括インポート用 .ics ファイルダウンロード
+  const handleExportICS = () => {
+    const icsContent = generateICSContent(events, courses);
+    const blob = new Blob([icsContent], { type: "text/calendar;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `ai-scheduler-${semester}.ics`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+
+    setStatusMsg({
+      type: "success",
+      text: "📆 Googleカレンダー取り込み用ファイル（.ics）をダウンロードしました！Googleカレンダーの「設定 ＞ インポート」から一括反映できます。",
+    });
+  };
+
+  // 全データクリア
+  const handleClearAll = () => {
+    if (!window.confirm("登録されているすべての予定と時間割を消去しますか？")) return;
+    setEvents([]);
+    setCourses([]);
+    setStatusMsg({
+      type: "info",
+      text: "🗑️ すべてのデータを消去しました。シラバス貼り付けまたは手動追加で登録を始めましょう！",
+    });
+  };
+
+  // サンプルデータへ復元
+  const handleResetToSample = () => {
+    if (!window.confirm("現在のデータを初期サンプルデータに戻しますか？")) return;
+    setEvents(SAMPLE_EVENTS);
+    setCourses(SAMPLE_COURSES);
+    setStatusMsg({
+      type: "info",
+      text: "🔄 初期サンプルデータに復元しました。",
+    });
+  };
+
+  // --- 科目削除・編集ハンドラ ---
+  const handleDeleteCourse = (course: TimetableCourse) => {
+    if (!window.confirm(`「${course.courseName}」（${course.day}曜${course.period}限）を削除しますか？`)) {
+      return;
+    }
+    setCourses((prev) => prev.filter((c) => c.id !== course.id));
+    setStatusMsg({
+      type: "info",
+      text: `🗑️ 科目「${course.courseName}」を削除しました。`,
+    });
+  };
+
+  const openCreateCourseModal = (day: DayOfWeek = "月", period: number = 1) => {
+    setIsNewCourse(true);
+    setEditingCourse({
+      id: `course-${Date.now()}`,
+      semester,
+      day,
+      period,
+      courseName: "",
+      credits: 2,
+      gradingCriteria: "期末試験 60%、レポート 40%",
+    });
+  };
+
+  const openEditCourseModal = (course: TimetableCourse) => {
+    setIsNewCourse(false);
+    setEditingCourse({ ...course });
+  };
+
+  const handleSaveCourse = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCourse || !editingCourse.courseName.trim()) return;
+
+    const normalized: TimetableCourse = {
+      ...editingCourse,
+      courseName: editingCourse.courseName.trim(),
+      credits: Math.max(1, Math.min(10, Number(editingCourse.credits) || 2)),
+      period: Math.max(1, Math.min(5, Number(editingCourse.period) || 1)),
+      gradingCriteria:
+        editingCourse.gradingCriteria.trim() || "シラバス記載の評価基準（要確認）",
+    };
+
+    setCourses((prev) => {
+      const filtered = prev.filter(
+        (c) =>
+          c.id !== normalized.id &&
+          !(
+            c.semester === normalized.semester &&
+            c.day === normalized.day &&
+            c.period === normalized.period
+          )
+      );
+      return [...filtered, normalized];
+    });
+
+    setStatusMsg({
+      type: "success",
+      text: `✅ 科目「${normalized.courseName}」（${normalized.semester}・${normalized.day}曜${normalized.period}限）を保存しました！`,
+    });
+    setEditingCourse(null);
+  };
+
+  // --- カレンダー予定削除・編集ハンドラ ---
+  const openCreateEventModal = (defaultDate?: string) => {
+    const fallbackDate = `${currentYear}-${String(currentMonth).padStart(2, "0")}-01`;
+    setIsNewEvent(true);
+    setEditingEvent({
+      id: `evt-${Date.now()}`,
+      date: defaultDate || fallbackDate,
+      semester,
+      category: "課題期限",
+      courseName: "",
+      title: "",
+    });
+  };
+
+  const openEditEventModal = (ev: CalendarEvent) => {
+    setIsNewEvent(false);
+    setEditingEvent({ ...ev });
+  };
+
+  const handleSaveEvent = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingEvent || !editingEvent.title.trim()) return;
+
+    const normalized: CalendarEvent = {
+      ...editingEvent,
+      courseName: editingEvent.courseName.trim() || "未分類科目",
+      title: editingEvent.title.trim(),
+    };
+
+    setEvents((prev) => {
+      const exists = prev.some((ev) => ev.id === normalized.id);
+      if (exists) {
+        return prev.map((ev) => (ev.id === normalized.id ? normalized : ev));
+      }
+      return [...prev, normalized];
+    });
+
+    setStatusMsg({
+      type: "success",
+      text: `✅ 予定「${normalized.title}」（${normalized.date}）を保存しました！`,
+    });
+    setEditingEvent(null);
+  };
+
+  const handleDeleteEvent = (ev: CalendarEvent) => {
+    if (!window.confirm(`予定「${ev.title}」（${ev.date}）を削除しますか？`)) return;
+    setEvents((prev) => prev.filter((item) => item.id !== ev.id));
+    setEditingEvent(null);
+    setStatusMsg({
+      type: "info",
+      text: `🗑️ 予定「${ev.title}」を削除しました。`,
+    });
   };
 
   // Gemini AI API を呼び出して自動仕分け実行
@@ -128,7 +332,7 @@ export default function Home() {
     if (!rawText.trim() || isAnalyzing) return;
 
     setIsAnalyzing(true);
-    setStatusMsg({ type: "info", text: "🤖 Gemini AI が文章を解析・仕分け中です..." });
+    setStatusMsg({ type: "info", text: "🤖 AI が文章を解析・仕分け中です..." });
 
     try {
       const res = await fetch("/api/parse", {
@@ -142,7 +346,7 @@ export default function Home() {
         throw new Error(data.error || "解析に失敗しました");
       }
 
-      const parsed = data as ParsedSyllabusResult;
+      const parsed = data as ParsedSyllabusResult & { source?: string };
 
       if (parsed.calendarEvents.length > 0) {
         setEvents((prev) => [...prev, ...parsed.calendarEvents]);
@@ -164,9 +368,11 @@ export default function Home() {
         });
       }
 
+      const engineNote =
+        parsed.source === "fallback" ? "（高速ローカル解析モード）" : "";
       setStatusMsg({
         type: "success",
-        text: `✨ AI仕分け完了：カレンダー日程 ${parsed.calendarEvents.length}件、時間割科目 ${parsed.timetableCourses.length}件 を格納しました！`,
+        text: `✨ AI仕分け完了${engineNote}：カレンダー日程 ${parsed.calendarEvents.length}件、時間割科目 ${parsed.timetableCourses.length}件 を保存しました！`,
       });
       setRawText("");
     } catch (err) {
@@ -189,11 +395,11 @@ export default function Home() {
   const getCategoryBadgeStyle = (category: CalendarEvent["category"]) => {
     switch (category) {
       case "課題期限":
-        return "bg-amber-100 text-amber-900 border-l-2 border-amber-500";
+        return "bg-amber-100 text-amber-900 border-l-2 border-amber-500 hover:bg-amber-200/80";
       case "テスト日程":
-        return "bg-rose-100 text-rose-900 border-l-2 border-rose-500";
+        return "bg-rose-100 text-rose-900 border-l-2 border-rose-500 hover:bg-rose-200/80";
       case "オンデマンド日程":
-        return "bg-sky-100 text-sky-900 border-l-2 border-sky-500";
+        return "bg-sky-100 text-sky-900 border-l-2 border-sky-500 hover:bg-sky-200/80";
     }
   };
 
@@ -201,16 +407,43 @@ export default function Home() {
     <main className="min-h-screen bg-slate-50 text-slate-800 p-4 md:p-8">
       <div className="max-w-6xl mx-auto space-y-6">
         {/* ヘッダー */}
-        <header className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-200 pb-4 gap-2">
+        <header className="flex flex-col md:flex-row md:items-center justify-between border-b border-slate-200 pb-4 gap-3">
           <div>
-            <h1 className="text-2xl font-bold text-indigo-700">AI-Scheduler</h1>
-            <p className="text-sm text-slate-500">
+            <div className="flex items-center gap-2.5">
+              <h1 className="text-2xl font-bold text-indigo-700">AI-Scheduler</h1>
+              <span className="bg-emerald-100 text-emerald-800 text-[11px] font-bold px-2.5 py-0.5 rounded-full">
+                自動保存 ON
+              </span>
+            </div>
+            <p className="text-sm text-slate-500 mt-0.5">
               シラバスや学校連絡をコピペするだけで、AIが「カレンダー」と「時間割」に自動仕分けする学生向けプラットフォーム
             </p>
           </div>
-          <span className="inline-block bg-indigo-100 text-indigo-800 text-xs font-bold px-3 py-1 rounded-full self-start sm:self-auto">
-            Gemini 2.5 Flash 搭載
-          </span>
+
+          <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+            <button
+              type="button"
+              onClick={handleExportICS}
+              className="text-xs font-bold px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition shadow-sm flex items-center gap-1"
+              title="すべての予定と時間割をGoogleカレンダーに一括インポートできる形式でダウンロード"
+            >
+              📆 Googleカレンダーに一括同期 (.ics)
+            </button>
+            <button
+              type="button"
+              onClick={handleClearAll}
+              className="text-xs font-medium px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 transition"
+            >
+              全データクリア
+            </button>
+            <button
+              type="button"
+              onClick={handleResetToSample}
+              className="text-xs font-medium px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 transition"
+            >
+              サンプルに戻す
+            </button>
+          </div>
         </header>
 
         {/* AIテキスト入力スペース */}
@@ -223,7 +456,7 @@ export default function Home() {
               type="button"
               onClick={() =>
                 setRawText(
-                  "【シラバス情報】\n講義名: 人工知能概論（後期・木曜2限・2単位）\n成績評価基準: 期末筆記試験 50%、中間レポート課題 30%、毎回の小テスト 20%\n\n【先生からの連絡】\n皆さんお疲れ様です。来週11月29日までに第3回レポート課題をLMSに提出してください。また、12月5日の講義回は学会出張のためオンデマンド動画配信となります。なお、期末テストは1月21日の授業時間内に実施します。"
+                  "【シラバス情報】\n講義名: 人工知能概論（後期・木曜2限・2単位）\n成績評価基準: 期末筆記試験 50%、中間レポート課題 30%、毎回の小テスト 20%\n\n【先生からの連絡】\n皆さんお疲れ様です。来週12月18日までに第3回レポート課題をLMSに提出してください。また、12月22日の講義回は学会出張のためオンデマンド動画配信となります。なお、期末テストは1月21日の授業時間内に実施します。"
                 )
               }
               className="text-xs text-indigo-600 hover:underline self-start sm:self-auto"
@@ -336,7 +569,7 @@ export default function Home() {
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border-l-2 border-amber-500">
                   課題期限
                 </span>
@@ -346,8 +579,19 @@ export default function Home() {
                 <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-900 border-l-2 border-sky-500">
                   オンデマンド日程
                 </span>
+                <button
+                  type="button"
+                  onClick={() => openCreateEventModal()}
+                  className="ml-1 bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-3 py-1.5 rounded-lg transition"
+                >
+                  ＋ 予定を手動追加
+                </button>
               </div>
             </div>
+
+            <p className="text-[11px] text-slate-500">
+              ※ 各予定をクリックすると<strong>手動編集・削除</strong>および<strong>Googleカレンダーへの個別追加</strong>ができます。日付セル右上の「＋」からその日の予定を直接追加できます。
+            </p>
 
             <div className="overflow-x-auto">
               <table className="w-full border-collapse table-fixed min-w-[640px]">
@@ -389,28 +633,41 @@ export default function Home() {
                             return (
                               <td
                                 key={dayIdx}
-                                className="border border-slate-200 p-1.5 h-28 align-top bg-white"
+                                className="border border-slate-200 p-1.5 h-28 align-top bg-white group"
                               >
                                 {dayNum && (
                                   <>
-                                    <div className="text-xs font-semibold text-slate-500 mb-1">
-                                      {dayNum}
+                                    <div className="flex items-center justify-between mb-1">
+                                      <span className="text-xs font-semibold text-slate-500">
+                                        {dayNum}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => openCreateEventModal(dateStr)}
+                                        title={`${dateStr} に予定を追加`}
+                                        className="opacity-0 group-hover:opacity-100 text-[11px] text-indigo-600 hover:bg-indigo-50 px-1 rounded transition"
+                                      >
+                                        ＋
+                                      </button>
                                     </div>
                                     <div className="space-y-1">
                                       {dayEvents.map((ev) => (
-                                        <div
+                                        <button
                                           key={ev.id}
-                                          className={`p-1 rounded text-[11px] leading-tight ${getCategoryBadgeStyle(
+                                          type="button"
+                                          onClick={() => openEditEventModal(ev)}
+                                          className={`w-full text-left p-1 rounded text-[11px] leading-tight transition cursor-pointer ${getCategoryBadgeStyle(
                                             ev.category
                                           )}`}
+                                          title="クリックして編集・Googleカレンダー登録"
                                         >
                                           <div className="font-bold">
                                             [{ev.category}]
                                           </div>
-                                          <div className="truncate" title={ev.title}>
+                                          <div className="truncate">
                                             {ev.courseName}: {ev.title}
                                           </div>
-                                        </div>
+                                        </button>
                                       ))}
                                     </div>
                                   </>
@@ -430,7 +687,7 @@ export default function Home() {
         {/* タブ2：時間割 */}
         {activeTab === "timetable" && (
           <section className="bg-white p-5 rounded-b-xl rounded-tr-xl shadow-sm border border-slate-200 space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="inline-flex rounded-lg bg-slate-100 p-1">
                 {(["前期", "後期"] as Semester[]).map((sem) => (
                   <button
@@ -446,14 +703,23 @@ export default function Home() {
                   </button>
                 ))}
               </div>
-              <div className="text-sm font-semibold text-slate-600">
-                登録合計単位数：
-                <span className="text-indigo-700 text-lg font-bold ml-1">
-                  {courses
-                    .filter((c) => c.semester === semester)
-                    .reduce((sum, c) => sum + c.credits, 0)}
-                </span>{" "}
-                単位
+              <div className="flex items-center gap-4">
+                <div className="text-sm font-semibold text-slate-600">
+                  登録合計単位数：
+                  <span className="text-indigo-700 text-lg font-bold ml-1">
+                    {courses
+                      .filter((c) => c.semester === semester)
+                      .reduce((sum, c) => sum + c.credits, 0)}
+                  </span>{" "}
+                  単位
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openCreateCourseModal("月", 1)}
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-3.5 py-2 rounded-lg transition shadow-sm"
+                >
+                  ＋ 科目を手動追加
+                </button>
               </div>
             </div>
 
@@ -485,7 +751,7 @@ export default function Home() {
                         return (
                           <td
                             key={day}
-                            className="border border-slate-200 p-2 h-32 align-top"
+                            className="border border-slate-200 p-2 h-40 align-top"
                           >
                             {course ? (
                               <div className="bg-indigo-50/80 border-l-4 border-indigo-600 p-2.5 rounded h-full flex flex-col justify-between">
@@ -498,20 +764,53 @@ export default function Home() {
                                       {course.credits}単位
                                     </span>
                                   </div>
-                                </div>
-                                <div className="mt-2 pt-1.5 border-t border-indigo-200/70">
-                                  <div className="text-[10px] font-bold text-indigo-700">
-                                    【評価基準】
+                                  <div className="mt-1.5 pt-1.5 border-t border-indigo-200/70">
+                                    <div className="text-[10px] font-bold text-indigo-700">
+                                      【評価基準】
+                                    </div>
+                                    <div className="text-[11px] text-slate-700 leading-tight mt-0.5 line-clamp-3">
+                                      {course.gradingCriteria}
+                                    </div>
                                   </div>
-                                  <div className="text-[11px] text-slate-700 leading-tight mt-0.5">
-                                    {course.gradingCriteria}
+                                </div>
+
+                                {/* Googleカレンダー追加・編集・削除アクション */}
+                                <div className="mt-2 pt-1.5 border-t border-indigo-200/60 flex items-center justify-between gap-1">
+                                  <a
+                                    href={buildGoogleCalendarCourseUrl(course)}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title="Googleカレンダーに毎週の授業予定として登録"
+                                    className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-600 text-white hover:bg-blue-700 transition"
+                                  >
+                                    Gカレンダー
+                                  </a>
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditCourseModal(course)}
+                                      className="text-[11px] font-semibold px-2 py-0.5 rounded bg-white text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition"
+                                    >
+                                      編集
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteCourse(course)}
+                                      className="text-[11px] font-semibold px-2 py-0.5 rounded bg-white text-rose-600 border border-rose-200 hover:bg-rose-50 transition"
+                                    >
+                                      削除
+                                    </button>
                                   </div>
                                 </div>
                               </div>
                             ) : (
-                              <div className="text-xs text-slate-300 text-center pt-10">
-                                －
-                              </div>
+                              <button
+                                type="button"
+                                onClick={() => openCreateCourseModal(day, period)}
+                                className="w-full h-full min-h-[128px] flex items-center justify-center text-xs text-slate-300 hover:text-indigo-600 hover:bg-indigo-50/40 rounded border border-transparent hover:border-dashed hover:border-indigo-300 transition"
+                              >
+                                ＋ 追加
+                              </button>
                             )}
                           </td>
                         );
@@ -524,6 +823,300 @@ export default function Home() {
           </section>
         )}
       </div>
+
+      {/* 科目 編集・新規追加モーダル */}
+      {editingCourse && (
+        <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6 space-y-4">
+            <h3 className="text-lg font-bold text-slate-800">
+              {isNewCourse ? "🏫 科目の新規追加" : "✏️ 科目の手動編集（曜日・時限変更可）"}
+            </h3>
+            <form onSubmit={handleSaveCourse} className="space-y-3 text-sm">
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">
+                    学期
+                  </label>
+                  <select
+                    value={editingCourse.semester}
+                    onChange={(e) =>
+                      setEditingCourse({
+                        ...editingCourse,
+                        semester: e.target.value as Semester,
+                      })
+                    }
+                    className="w-full border border-slate-300 rounded-lg p-2"
+                  >
+                    <option value="前期">前期</option>
+                    <option value="後期">後期</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">
+                    曜日
+                  </label>
+                  <select
+                    value={editingCourse.day}
+                    onChange={(e) =>
+                      setEditingCourse({
+                        ...editingCourse,
+                        day: e.target.value as DayOfWeek,
+                      })
+                    }
+                    className="w-full border border-slate-300 rounded-lg p-2"
+                  >
+                    {DAYS.map((d) => (
+                      <option key={d} value={d}>
+                        {d}曜
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">
+                    時限
+                  </label>
+                  <select
+                    value={editingCourse.period}
+                    onChange={(e) =>
+                      setEditingCourse({
+                        ...editingCourse,
+                        period: Number(e.target.value),
+                      })
+                    }
+                    className="w-full border border-slate-300 rounded-lg p-2"
+                  >
+                    {PERIODS.map((p) => (
+                      <option key={p} value={p}>
+                        {p}限
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div className="col-span-2">
+                  <label className="block text-xs font-bold text-slate-600 mb-1">
+                    科目名 <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editingCourse.courseName}
+                    onChange={(e) =>
+                      setEditingCourse({
+                        ...editingCourse,
+                        courseName: e.target.value,
+                      })
+                    }
+                    placeholder="例：ソフトウェアクリエイション2"
+                    className="w-full border border-slate-300 rounded-lg p-2"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">
+                    単位数
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={editingCourse.credits}
+                    onChange={(e) =>
+                      setEditingCourse({
+                        ...editingCourse,
+                        credits: Number(e.target.value),
+                      })
+                    }
+                    className="w-full border border-slate-300 rounded-lg p-2"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">
+                  成績評価基準
+                </label>
+                <textarea
+                  rows={3}
+                  value={editingCourse.gradingCriteria}
+                  onChange={(e) =>
+                    setEditingCourse({
+                      ...editingCourse,
+                      gradingCriteria: e.target.value,
+                    })
+                  }
+                  placeholder="例：レポート80%、成果発表会20%"
+                  className="w-full border border-slate-300 rounded-lg p-2"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingCourse(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-100"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold"
+                >
+                  保存する
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* カレンダー予定 編集・新規追加モーダル */}
+      {editingEvent && (
+        <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold text-slate-800">
+                {isNewEvent ? "📅 予定の新規追加" : "✏️ 予定の手動編集・削除"}
+              </h3>
+              {!isNewEvent && (
+                <a
+                  href={buildGoogleCalendarEventUrl(editingEvent)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs font-bold px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition"
+                >
+                  📆 Googleカレンダーに追加
+                </a>
+              )}
+            </div>
+
+            <form onSubmit={handleSaveEvent} className="space-y-3 text-sm">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">
+                    日付
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={editingEvent.date}
+                    onChange={(e) =>
+                      setEditingEvent({ ...editingEvent, date: e.target.value })
+                    }
+                    className="w-full border border-slate-300 rounded-lg p-2"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">
+                    学期区分
+                  </label>
+                  <select
+                    value={editingEvent.semester}
+                    onChange={(e) =>
+                      setEditingEvent({
+                        ...editingEvent,
+                        semester: e.target.value as Semester,
+                      })
+                    }
+                    className="w-full border border-slate-300 rounded-lg p-2"
+                  >
+                    <option value="前期">前期</option>
+                    <option value="後期">後期</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">
+                    カテゴリ
+                  </label>
+                  <select
+                    value={editingEvent.category}
+                    onChange={(e) =>
+                      setEditingEvent({
+                        ...editingEvent,
+                        category: e.target.value as CalendarCategory,
+                      })
+                    }
+                    className="w-full border border-slate-300 rounded-lg p-2"
+                  >
+                    {CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">
+                    対象科目名
+                  </label>
+                  <input
+                    type="text"
+                    value={editingEvent.courseName}
+                    onChange={(e) =>
+                      setEditingEvent({
+                        ...editingEvent,
+                        courseName: e.target.value,
+                      })
+                    }
+                    placeholder="例：データベース論"
+                    className="w-full border border-slate-300 rounded-lg p-2"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">
+                  予定の内容 <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editingEvent.title}
+                  onChange={(e) =>
+                    setEditingEvent({ ...editingEvent, title: e.target.value })
+                  }
+                  placeholder="例：第3回レポート提出期限"
+                  className="w-full border border-slate-300 rounded-lg p-2"
+                />
+              </div>
+
+              <div className="flex items-center justify-between pt-2">
+                {!isNewEvent ? (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteEvent(editingEvent)}
+                    className="px-3 py-2 rounded-lg bg-rose-50 text-rose-600 border border-rose-200 hover:bg-rose-100 font-semibold"
+                  >
+                    この予定を削除
+                  </button>
+                ) : (
+                  <div />
+                )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingEvent(null)}
+                    className="px-4 py-2 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-100"
+                  >
+                    キャンセル
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold"
+                  >
+                    保存する
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </main>
   );
 }
