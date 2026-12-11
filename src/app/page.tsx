@@ -194,7 +194,6 @@ export default function Home() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    // Vercel サーバーレス通信上限（約4.5MB）を超えるファイルの事前チェック
     const maxBytes = 4 * 1024 * 1024;
     if (file.size > maxBytes) {
       setStatusMsg({
@@ -236,7 +235,17 @@ export default function Home() {
         }),
       });
 
-      const data = await res.json();
+      // HTMLエラーページが返った場合の安全なハンドリング
+      const rawResponseText = await res.text();
+      if (rawResponseText.trim().startsWith("<")) {
+        throw new Error(
+          res.status === 404
+            ? "解析APIが見つかりません（404）。最新のコードを GitHub へ push して Vercel にデプロイしてください。"
+            : `サーバーがタイムアウトまたはエラー応答（HTTP ${res.status}）を返しました。少し待つか、ページを画像化して再度お試しください。`
+        );
+      }
+
+      const data = JSON.parse(rawResponseText);
       if (!res.ok) {
         throw new Error(data.error || "学事日程の解析に失敗しました");
       }

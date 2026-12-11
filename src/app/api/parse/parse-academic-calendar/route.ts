@@ -2,6 +2,9 @@ import { NextResponse } from "next/server";
 import { GoogleGenAI, Type, Schema } from "@google/genai";
 import { AcademicCalendarResultSchema } from "@/lib/scheduler";
 
+// Vercel サーバーレス関数の最大実行時間を60秒に延長（PDF 2ページ解析のタイムアウト防止）
+export const maxDuration = 60;
+
 const academicCalendarSchema: Schema = {
   type: Type.OBJECT,
   properties: {
@@ -20,14 +23,14 @@ const academicCalendarSchema: Schema = {
     },
     holidays: {
       type: Type.ARRAY,
-      description: "授業が休みとなる祝日・休講日・大学行事日のリスト",
+      description: "授業が休みとなる祝日・休講日・臨時休校日のリスト",
       items: {
         type: Type.OBJECT,
         properties: {
           date: { type: Type.STRING, description: "YYYY-MM-DD形式" },
           name: {
             type: Type.STRING,
-            description: "休日・休講の理由（例：海の日、大学記念日）",
+            description: "休日・休講の理由（例：憲法記念日、臨時休校、大学創立記念日）",
           },
         },
         required: ["date", "name"],
@@ -50,7 +53,7 @@ const academicCalendarSchema: Schema = {
           },
           sessionNumber: {
             type: Type.INTEGER,
-            description: "その曜日の第何回目の授業か（1〜15など）",
+            description: "その曜日の第何回目の授業か（1〜15）",
           },
         },
         required: ["date", "semester", "dayOfWeek", "sessionNumber"],
@@ -60,7 +63,7 @@ const academicCalendarSchema: Schema = {
   required: ["periods", "holidays", "classSessions"],
 };
 
-const VISION_MODELS = ["gemini-3.8-flash", "gemini-2.0-flash"];
+const VISION_MODELS = ["gemini-2.0-flash", "gemini-2.5-flash"];
 
 export async function POST(request: Request) {
   try {
@@ -73,7 +76,6 @@ export async function POST(request: Request) {
     }
 
     const body = await request.json();
-    // 新旧どちらのキー名（fileBase64 / imageBase64）でも受け取れる互換対応
     const fileBase64 =
       typeof body?.fileBase64 === "string"
         ? body.fileBase64
@@ -102,23 +104,22 @@ export async function POST(request: Request) {
     const ai = new GoogleGenAI({ apiKey });
 
     const prompt = `あなたは大学の教務課およびスケジュール管理の専門家AIです。
-アップロードされた「大学の学事日程（授業カレンダー画像またはPDF文書）」を全ページ隅々まで精密に読み取り、以下の3点をJSON形式で抽出してください。
+アップロードされた「大学の学事日程（授業カレンダー画像またはPDF文書）」を全ページ読み取り、以下の3点をJSON形式で抽出してください。
 
 【抽出ルール】
 1. **periods（学期期間）**:
-   - ファイルから「前期（春学期）」および「後期（秋学期）」の授業開始日と授業終了日を特定し、YYYY-MM-DD形式で出力してください。
+   - 「前期（前学期）」および「後期（後学期）」の授業開始日と授業終了日を特定し、YYYY-MM-DD形式で出力してください。
 2. **holidays（休日・休講日）**:
-   - 授業期間中の祝日・大学記念日・一斉休講日などを抽出し、YYYY-MM-DDと名称を出力してください。
+   - 授業期間中の祝日・臨時休校・一斉休講日（ただし「授業実施」と書かれた祝日は除外）を抽出し、YYYY-MM-DDと名称を出力してください。
 3. **classSessions（各日の授業回数）**:
-   - カレンダーのマス目や注記（例：「①」「1」「月曜授業日」「振替」など）を読み取り、平日の各授業実施日（月〜金）が「前期/後期」「何曜日の時間割」「第何回目の授業」に該当するかをすべて網羅して出力してください。
-   - ファイル内に回数の数字が直接書かれている場合はその数字を優先し、書かれていない場合は授業開始日から休日・休講日を除いて曜日ごとに1回目から順番にカウントしてください。`;
+   - カレンダーのマス目に記載された授業週数（1〜15）や注記を読み取り、平日の各授業実施日（月〜金）が「前期/後期」「何曜日の時間割」「第何回目の授業（1〜15）」に該当するかをすべて出力してください。`;
 
     let jsonText: string | undefined;
     let lastError: unknown;
 
     for (const modelName of VISION_MODELS) {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 35000); // PDF複数ページを考慮し35秒まで許容
+      const timeoutId = setTimeout(() => controller.abort(), 50000);
 
       try {
         const response = await ai.models.generateContent({
@@ -168,7 +169,7 @@ export async function POST(request: Request) {
     console.error("Academic Calendar Parse Error:", error);
     const msg =
       error instanceof Error && error.name === "AbortError"
-        ? "ファイルの解析に時間がかかりすぎたため中断しました。ページ数を減らすかスクリーンショット画像でお試しください。"
+        ? "ファイルの解析に時間がかかりすぎたため中断しました。1ページずつスクリーンショット画像にしてお試しください。"
         : error instanceof Error
         ? error.message
         : "学事日程の解析中にエラーが発生しました。";
