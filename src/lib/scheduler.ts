@@ -141,3 +141,32 @@ export function parseRawTextToSchedule(rawText: string): ParsedSyllabusResult {
     timetableCourses,
   });
 }
+
+// 3. 学事日程（画像解析結果）用スキーマ
+export const SemesterPeriodSchema = z.object({
+  semester: SemesterSchema,
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+export type SemesterPeriod = z.infer<typeof SemesterPeriodSchema>;
+
+export const AcademicHolidaySchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  name: z.string(),
+});
+export type AcademicHoliday = z.infer<typeof AcademicHolidaySchema>;
+
+export const ClassSessionMappingSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  semester: SemesterSchema,
+  dayOfWeek: DaySchema, // その日に実施される授業の曜日（振替授業にも対応）
+  sessionNumber: z.number().int().min(1).max(30), // 第何回授業か
+});
+export type ClassSessionMapping = z.infer<typeof ClassSessionMappingSchema>;
+
+export const AcademicCalendarResultSchema = z.object({
+  periods: z.array(SemesterPeriodSchema),
+  holidays: z.array(AcademicHolidaySchema),
+  classSessions: z.array(ClassSessionMappingSchema),
+});
+export type AcademicCalendarResult = z.infer<typeof AcademicCalendarResultSchema>;
