@@ -137,7 +137,7 @@ export default function Home() {
     text: string;
   }>({
     type: "info",
-    text: "シラバスや連絡文のコピペ、または学事日程の画像を読み込ませるとAIが自動判別＆保存します",
+    text: "シラバスや連絡文のコピペ、または学事日程の画像・PDFを読み込ませるとAIが自動判別＆保存します",
   });
 
   // 科目編集・新規追加モーダル用 state
@@ -187,22 +187,35 @@ export default function Home() {
     }
   };
 
-  // 学事日程画像のアップロード＆AI解析
+  // 学事日程画像・PDFのアップロード＆AI解析
   const handleAcademicImageUpload = async (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    // Vercel サーバーレス通信上限（約4.5MB）を超えるファイルの事前チェック
+    const maxBytes = 4 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      setStatusMsg({
+        type: "error",
+        text: "⚠️ ファイルサイズが大きすぎます（4MB以下のPDFまたは画像を選択してください）。",
+      });
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
     setSelectedImageName(file.name);
     setIsAnalyzingImage(true);
+    const isPdf = file.type === "application/pdf";
     setStatusMsg({
       type: "info",
-      text: `🖼️ 学事日程画像「${file.name}」をAIが読み取り中です（学期期間・休日・授業回数を解析中）...`,
+      text: `${
+        isPdf ? "📄" : "🖼️"
+      } 学事日程「${file.name}」をAIが読み取り中です（学期期間・休日・授業回数を解析中）...`,
     });
 
     try {
-      // File を Base64 に変換
       const base64Data = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => {
@@ -218,20 +231,19 @@ export default function Home() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          imageBase64: base64Data,
-          mimeType: file.type || "image/png",
+          fileBase64: base64Data,
+          mimeType: file.type || (isPdf ? "application/pdf" : "image/png"),
         }),
       });
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || "学事日程画像の解析に失敗しました");
+        throw new Error(data.error || "学事日程の解析に失敗しました");
       }
 
       const parsed = data as AcademicCalendarResult;
       setAcademicData(parsed);
 
-      // 解析された学期期間があれば最初の月へ自動ジャンプ
       if (parsed.periods.length > 0) {
         const targetPeriod =
           parsed.periods.find((p) => p.semester === semester) ?? parsed.periods[0];
@@ -250,7 +262,7 @@ export default function Home() {
     } catch (err) {
       setStatusMsg({
         type: "error",
-        text: `⚠️ 画像解析エラー: ${
+        text: `⚠️ 解析エラー: ${
           err instanceof Error ? err.message : "読み取りに失敗しました"
         }`,
       });
@@ -515,7 +527,7 @@ export default function Home() {
               </span>
             </div>
             <p className="text-sm text-slate-500 mt-0.5">
-              シラバスや連絡文の解析、さらに学事日程画像のAI読み取りで授業回数・休日まで一元管理
+              シラバスや連絡文の解析、さらに学事日程画像・PDFのAI読み取りで授業回数・休日まで一元管理
             </p>
           </div>
 
@@ -544,7 +556,7 @@ export default function Home() {
           </div>
         </header>
 
-        {/* AI入力エリア（2カラム：左＝シラバス連絡テキスト / 右＝学事日程画像） */}
+        {/* AI入力エリア（2カラム：左＝シラバス連絡テキスト / 右＝学事日程画像・PDF） */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           {/* 左2カラム：シラバス・連絡文テキスト入力 */}
           <section className="lg:col-span-2 bg-white p-5 rounded-xl shadow-sm border border-slate-200 flex flex-col justify-between">
@@ -584,20 +596,20 @@ export default function Home() {
             </div>
           </section>
 
-          {/* 右1カラム：学事日程（授業カレンダー画像）AI読み取り */}
+          {/* 右1カラム：学事日程（授業カレンダー画像・PDF）AI読み取り */}
           <section className="bg-gradient-to-br from-indigo-50/80 to-sky-50/80 p-5 rounded-xl shadow-sm border border-indigo-200 flex flex-col justify-between">
             <div>
               <h2 className="text-base font-bold text-indigo-950 flex items-center gap-2 mb-1.5">
-                <span>🗓️</span> 学事日程画像のAI読み取り
+                <span>🗓️</span> 学事日程（画像 / PDF）AI読み取り
               </h2>
               <p className="text-xs text-slate-600 leading-relaxed mb-3">
-                大学の年間行事予定表・学事日程のスクリーンショット画像をアップロードすると、<strong>学期期間・休日・各日の授業回数（第何回か）</strong>をAIが自動判別してカレンダーに反映します。
+                大学の年間行事予定表・学事日程の<strong>画像またはPDF（4MB以下）</strong>をアップロードすると、<strong>学期期間・休日・各日の授業回数（第何回か）</strong>をAIが自動判別してカレンダーに反映します。
               </p>
 
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/*,application/pdf"
                 onChange={handleAcademicImageUpload}
                 className="hidden"
               />
@@ -609,13 +621,13 @@ export default function Home() {
                 className="w-full py-3 px-4 border-2 border-dashed border-indigo-400 hover:border-indigo-600 bg-white/80 hover:bg-white rounded-lg text-sm font-bold text-indigo-700 transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 {isAnalyzingImage
-                  ? "⏳ 画像をAI解析中..."
-                  : "📷 学事日程の画像を選択して解析"}
+                  ? "⏳ ファイルをAI解析中..."
+                  : "📄 学事日程の画像 / PDF を選択"}
               </button>
 
               {selectedImageName && (
                 <div className="mt-2 text-[11px] text-slate-500 truncate">
-                  読込画像: {selectedImageName}
+                  読込ファイル: {selectedImageName}
                 </div>
               )}
             </div>
@@ -798,7 +810,6 @@ export default function Home() {
                                 )
                               : undefined;
 
-                            // その曜日に行われる時間割上の科目名も参照表示
                             const scheduledCoursesOnDay = sessionInfo
                               ? courses.filter(
                                   (c) =>
