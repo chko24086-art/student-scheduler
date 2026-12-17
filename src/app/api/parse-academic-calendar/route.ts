@@ -213,7 +213,7 @@ export async function POST(request: Request) {
     const periods = Array.isArray(rawParsed.periods) ? rawParsed.periods : [];
     // 万が一 AI が「授業実施」を含む名前を holidays に混ぜてしまった場合も念のためプログラム側で除外
     const holidays = (Array.isArray(rawParsed.holidays) ? rawParsed.holidays : []).filter(
-      (h) => !/授業実施/.test(h.name)
+      (h) => !/授業実施|創立記念日.*振替|スポーツの日|敬老の日|勤労感謝の日|秋分の日|国民の休日|昭和の日|海の日/.test(h.name)
     );
 
     const classSessions = buildClassSessions(periods, holidays);
