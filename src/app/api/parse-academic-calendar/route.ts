@@ -63,7 +63,7 @@ const academicCalendarSchema: Schema = {
   required: ["periods", "holidays", "classSessions"],
 };
 
-const VISION_MODELS = ["gemini-2.0-flash", "gemini-2.5-flash"];
+const VISION_MODELS = ["gemini-3.5-flash-lite", "gemini-2.0-flash"];
 
 export async function POST(request: Request) {
   try {
