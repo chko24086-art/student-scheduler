@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useMemo } from "react";
 import {
   CalendarEvent,
   CalendarCategory,
@@ -9,6 +9,7 @@ import {
   DayOfWeek,
   ParsedSyllabusResult,
   AcademicCalendarResult,
+  ClassSessionMapping,
 } from "@/lib/scheduler";
 import {
   buildGoogleCalendarEventUrl,
@@ -104,8 +105,11 @@ const SAMPLE_COURSES: TimetableCourse[] = [
   },
 ];
 
-const EMPTY_ACADEMIC: AcademicCalendarResult = {
-  periods: [],
+const DEFAULT_ACADEMIC: AcademicCalendarResult = {
+  periods: [
+    { semester: "前期", startDate: "2026-04-10", endDate: "2026-07-31" },
+    { semester: "後期", startDate: "2026-09-21", endDate: "2027-01-29" },
+  ],
   holidays: [],
   classSessions: [],
 };
@@ -113,6 +117,64 @@ const EMPTY_ACADEMIC: AcademicCalendarResult = {
 const DAYS: DayOfWeek[] = ["月", "火", "水", "木", "金"];
 const PERIODS = [1, 2, 3, 4, 5];
 const CATEGORIES: CalendarCategory[] = ["課題期限", "テスト日程", "オンデマンド日程"];
+
+const JS_DAY_TO_JA: Record<number, DayOfWeek | null> = {
+  0: null,
+  1: "月",
+  2: "火",
+  3: "水",
+  4: "木",
+  5: "金",
+  6: null,
+};
+
+/**
+ * 学期期間（開始日〜終了日）と休講日リストから、
+ * 曜日ごとの第1回〜第15回マッピングを100%正確に自動計算する
+ */
+function calculateClassSessions(
+  periods: AcademicCalendarResult["periods"],
+  holidays: AcademicCalendarResult["holidays"]
+): ClassSessionMapping[] {
+  const holidaySet = new Set(holidays.map((h) => h.date));
+  const sessions: ClassSessionMapping[] = [];
+
+  for (const period of periods) {
+    const start = new Date(`${period.startDate}T00:00:00`);
+    const end = new Date(`${period.endDate}T00:00:00`);
+    if (isNaN(start.getTime()) || isNaN(end.getTime()) || start > end) continue;
+
+    const counts: Record<DayOfWeek, number> = {
+      月: 0,
+      火: 0,
+      水: 0,
+      木: 0,
+      金: 0,
+    };
+
+    const cursor = new Date(start);
+    while (cursor <= end) {
+      const y = cursor.getFullYear();
+      const m = String(cursor.getMonth() + 1).padStart(2, "0");
+      const d = String(cursor.getDate()).padStart(2, "0");
+      const dateStr = `${y}-${m}-${d}`;
+      const jaDay = JS_DAY_TO_JA[cursor.getDay()];
+
+      if (jaDay && !holidaySet.has(dateStr) && counts[jaDay] < 15) {
+        counts[jaDay] += 1;
+        sessions.push({
+          date: dateStr,
+          semester: period.semester,
+          dayOfWeek: jaDay,
+          sessionNumber: counts[jaDay],
+        });
+      }
+      cursor.setDate(cursor.getDate() + 1);
+    }
+  }
+
+  return sessions;
+}
 
 export default function Home() {
   const today = new Date();
@@ -125,20 +187,17 @@ export default function Home() {
   const [events, setEvents] = useState<CalendarEvent[]>(SAMPLE_EVENTS);
   const [courses, setCourses] = useState<TimetableCourse[]>(SAMPLE_COURSES);
   const [academicData, setAcademicData] =
-    useState<AcademicCalendarResult>(EMPTY_ACADEMIC);
+    useState<AcademicCalendarResult>(DEFAULT_ACADEMIC);
 
   const [isStorageLoaded, setIsStorageLoaded] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [isAnalyzingImage, setIsAnalyzingImage] = useState(false);
-  const [selectedImageName, setSelectedImageName] = useState<string>("");
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [statusMsg, setStatusMsg] = useState<{
     type: "info" | "success" | "error";
     text: string;
   }>({
     type: "info",
-    text: "シラバスや連絡文のコピペ、または学事日程の画像・PDFを読み込ませるとAIが自動判別＆保存します",
+    text: "右上の「学期期間」を設定すると授業回数（第1回〜第15回）が自動計算されます。各日付の「休」ボタンで休講もすぐ切り替えられます。",
   });
 
   // 科目編集・新規追加モーダル用 state
@@ -157,7 +216,17 @@ export default function Home() {
       const savedAcademic = localStorage.getItem(STORAGE_KEYS.ACADEMIC);
       if (savedEvents !== null) setEvents(JSON.parse(savedEvents));
       if (savedCourses !== null) setCourses(JSON.parse(savedCourses));
-      if (savedAcademic !== null) setAcademicData(JSON.parse(savedAcademic));
+      if (savedAcademic !== null) {
+        const parsed = JSON.parse(savedAcademic) as AcademicCalendarResult;
+        setAcademicData({
+          periods:
+            parsed.periods && parsed.periods.length > 0
+              ? parsed.periods
+              : DEFAULT_ACADEMIC.periods,
+          holidays: Array.isArray(parsed.holidays) ? parsed.holidays : [],
+          classSessions: [],
+        });
+      }
     } catch (e) {
       console.error("Failed to load schedule from localStorage:", e);
     } finally {
@@ -165,19 +234,86 @@ export default function Home() {
     }
   }, []);
 
+  // 期間と休講日から常に最新の授業回数を自動計算
+  const computedSessions = useMemo(
+    () => calculateClassSessions(academicData.periods, academicData.holidays),
+    [academicData.periods, academicData.holidays]
+  );
+
   // 変更されるたびに localStorage へ自動保存
   useEffect(() => {
     if (!isStorageLoaded) return;
     try {
       localStorage.setItem(STORAGE_KEYS.EVENTS, JSON.stringify(events));
       localStorage.setItem(STORAGE_KEYS.COURSES, JSON.stringify(courses));
-      localStorage.setItem(STORAGE_KEYS.ACADEMIC, JSON.stringify(academicData));
+      localStorage.setItem(
+        STORAGE_KEYS.ACADEMIC,
+        JSON.stringify({
+          periods: academicData.periods,
+          holidays: academicData.holidays,
+          classSessions: computedSessions,
+        })
+      );
     } catch (e) {
       console.error("Failed to save schedule to localStorage:", e);
     }
-  }, [events, courses, academicData, isStorageLoaded]);
+  }, [events, courses, academicData.periods, academicData.holidays, computedSessions, isStorageLoaded]);
 
-  // 月切り替えハンドラ（安全な状態更新）
+  // 学期期間の変更
+  const handlePeriodChange = (
+    targetSemester: Semester,
+    field: "startDate" | "endDate",
+    value: string
+  ) => {
+    setAcademicData((prev) => {
+      const exists = prev.periods.some((p) => p.semester === targetSemester);
+      const updatedPeriods = exists
+        ? prev.periods.map((p) =>
+            p.semester === targetSemester ? { ...p, [field]: value } : p
+          )
+        : [
+            ...prev.periods,
+            {
+              semester: targetSemester,
+              startDate: field === "startDate" ? value : "2026-04-01",
+              endDate: field === "endDate" ? value : "2026-07-31",
+            },
+          ];
+      return { ...prev, periods: updatedPeriods };
+    });
+    setStatusMsg({
+      type: "success",
+      text: `📅 ${targetSemester}の${field === "startDate" ? "開始日" : "終了日"}を更新し、授業回数を再計算しました。`,
+    });
+  };
+
+  // ワンクリック休講／授業切り替え
+  const handleToggleHoliday = (dateStr: string) => {
+    setAcademicData((prev) => {
+      const isHoliday = prev.holidays.some((h) => h.date === dateStr);
+      if (isHoliday) {
+        setStatusMsg({
+          type: "info",
+          text: `✅ ${dateStr} を「授業実施日」に戻し、回数を再計算しました。`,
+        });
+        return {
+          ...prev,
+          holidays: prev.holidays.filter((h) => h.date !== dateStr),
+        };
+      } else {
+        setStatusMsg({
+          type: "info",
+          text: `🚫 ${dateStr} を「休講・休日」に設定し、以降の授業回数を再計算しました。`,
+        });
+        return {
+          ...prev,
+          holidays: [...prev.holidays, { date: dateStr, name: "休講" }],
+        };
+      }
+    });
+  };
+
+  // 月切り替えハンドラ
   const handlePrevMonth = () => {
     if (currentMonth === 1) {
       setCurrentYear((y) => y - 1);
@@ -196,7 +332,7 @@ export default function Home() {
     }
   };
 
-  // 学期切り替えハンドラ（学事日程の開始月へ自動ジャンプ）
+  // 学期切り替えハンドラ（設定済みの開始月へ自動ジャンプ）
   const handleSemesterChange = (nextSemester: Semester) => {
     setSemester(nextSemester);
     const targetPeriod = academicData.periods.find(
@@ -209,106 +345,6 @@ export default function Home() {
         setCurrentMonth(m);
         return;
       }
-    }
-    if (nextSemester === "前期") {
-      setCurrentYear(2026);
-      setCurrentMonth(4);
-    } else {
-      setCurrentYear(2026);
-      setCurrentMonth(10);
-    }
-  };
-
-  // 学事日程画像・PDFのアップロード＆AI解析
-  const handleAcademicImageUpload = async (
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const maxBytes = 4 * 1024 * 1024;
-    if (file.size > maxBytes) {
-      setStatusMsg({
-        type: "error",
-        text: "⚠️ ファイルサイズが大きすぎます（4MB以下のPDFまたは画像を選択してください）。",
-      });
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      return;
-    }
-
-    setSelectedImageName(file.name);
-    setIsAnalyzingImage(true);
-    const isPdf = file.type === "application/pdf";
-    setStatusMsg({
-      type: "info",
-      text: `${
-        isPdf ? "📄" : "🖼️"
-      } 学事日程「${file.name}」をAIが読み取り中です（学期期間・休日・授業回数を解析中）...`,
-    });
-
-    try {
-      const base64Data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const result = reader.result as string;
-          const base64 = result.split(",")[1];
-          resolve(base64);
-        };
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-
-      const res = await fetch("/api/parse-academic-calendar", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fileBase64: base64Data,
-          mimeType: file.type || (isPdf ? "application/pdf" : "image/png"),
-        }),
-      });
-
-      const rawResponseText = await res.text();
-      if (rawResponseText.trim().startsWith("<")) {
-        throw new Error(
-          res.status === 404
-            ? "解析APIが見つかりません（404）。最新のコードを GitHub へ push して Vercel にデプロイしてください。"
-            : `サーバーがタイムアウトまたはエラー応答（HTTP ${res.status}）を返しました。少し待つか、ページを画像化して再度お試しください。`
-        );
-      }
-
-      const data = JSON.parse(rawResponseText);
-      if (!res.ok) {
-        throw new Error(data.error || "学事日程の解析に失敗しました");
-      }
-
-      const parsed = data as AcademicCalendarResult;
-      setAcademicData(parsed);
-
-      if (parsed.periods.length > 0) {
-        const targetPeriod =
-          parsed.periods.find((p) => p.semester === semester) ?? parsed.periods[0];
-        setSemester(targetPeriod.semester);
-        const [y, m] = targetPeriod.startDate.split("-").map(Number);
-        if (y && m) {
-          setCurrentYear(y);
-          setCurrentMonth(m);
-        }
-      }
-
-      setStatusMsg({
-        type: "success",
-        text: `🎓 学事日程の解析完了！学期期間 ${parsed.periods.length}件、休日・休講 ${parsed.holidays.length}日、授業回数マッピング ${parsed.classSessions.length}日分をカレンダーに反映しました！`,
-      });
-    } catch (err) {
-      setStatusMsg({
-        type: "error",
-        text: `⚠️ 解析エラー: ${
-          err instanceof Error ? err.message : "読み取りに失敗しました"
-        }`,
-      });
-    } finally {
-      setIsAnalyzingImage(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
 
@@ -333,15 +369,14 @@ export default function Home() {
 
   // 全データクリア
   const handleClearAll = () => {
-    if (!window.confirm("登録されているすべての予定・時間割・学事日程を消去しますか？"))
+    if (!window.confirm("登録されているすべての予定・時間割・休講設定を消去しますか？"))
       return;
     setEvents([]);
     setCourses([]);
-    setAcademicData(EMPTY_ACADEMIC);
-    setSelectedImageName("");
+    setAcademicData(DEFAULT_ACADEMIC);
     setStatusMsg({
       type: "info",
-      text: "🗑️ すべてのデータを消去しました。",
+      text: "🗑️ 予定・時間割・休講設定をクリアしました（学期期間のみ初期値に戻しました）。",
     });
   };
 
@@ -350,7 +385,7 @@ export default function Home() {
     if (!window.confirm("現在のデータを初期サンプルデータに戻しますか？")) return;
     setEvents(SAMPLE_EVENTS);
     setCourses(SAMPLE_COURSES);
-    setAcademicData(EMPTY_ACADEMIC);
+    setAcademicData(DEFAULT_ACADEMIC);
     setStatusMsg({
       type: "info",
       text: "🔄 初期サンプルデータに復元しました。",
@@ -554,6 +589,17 @@ export default function Home() {
     }
   };
 
+  const firstPeriod = academicData.periods.find((p) => p.semester === "前期") ?? {
+    semester: "前期" as Semester,
+    startDate: "2026-04-10",
+    endDate: "2026-07-31",
+  };
+  const secondPeriod = academicData.periods.find((p) => p.semester === "後期") ?? {
+    semester: "後期" as Semester,
+    startDate: "2026-09-21",
+    endDate: "2027-01-29",
+  };
+
   return (
     <main className="min-h-screen bg-slate-50 text-slate-800 p-4 md:p-8">
       <div className="max-w-6xl mx-auto space-y-6">
@@ -567,7 +613,7 @@ export default function Home() {
               </span>
             </div>
             <p className="text-sm text-slate-500 mt-0.5">
-              シラバスや連絡文の解析、さらに学事日程画像・PDFのAI読み取りで授業回数・休日まで一元管理
+              シラバスや連絡文のAI仕分け ＋ かんたんカレンダー設定で授業回数・休講・課題を一元管理
             </p>
           </div>
 
@@ -596,7 +642,7 @@ export default function Home() {
           </div>
         </header>
 
-        {/* AI入力エリア（2カラム：左＝シラバス連絡テキスト / 右＝学事日程画像・PDF） */}
+        {/* 上段（2カラム：左＝シラバス連絡テキスト / 右＝学期期間の簡単設定） */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           {/* 左2カラム：シラバス・連絡文テキスト入力 */}
           <section className="lg:col-span-2 bg-white p-5 rounded-xl shadow-sm border border-slate-200 flex flex-col justify-between">
@@ -637,57 +683,69 @@ export default function Home() {
             </div>
           </section>
 
-          {/* 右1カラム：学事日程（授業カレンダー画像・PDF）AI読み取り */}
-          <section className="bg-gradient-to-br from-indigo-50/80 to-sky-50/80 p-5 rounded-xl shadow-sm border border-indigo-200 flex flex-col justify-between">
+          {/* 右1カラム：学期期間・休講のかんたん設定 */}
+          <section className="bg-gradient-to-br from-indigo-50/80 to-sky-50/80 p-5 rounded-xl shadow-sm border border-indigo-200 flex flex-col justify-between space-y-3">
             <div>
-              <h2 className="text-base font-bold text-indigo-950 flex items-center gap-2 mb-1.5">
-                <span>🗓️</span> 学事日程（画像 / PDF）AI読み取り
+              <h2 className="text-base font-bold text-indigo-950 flex items-center gap-2 mb-1">
+                <span>⚙️</span> 学期期間のかんたん設定
               </h2>
               <p className="text-xs text-slate-600 leading-relaxed mb-3">
-                大学の年間行事予定表・学事日程の<strong>画像またはPDF（4MB以下）</strong>をアップロードすると、<strong>学期期間・休日・各日の授業回数（第何回か）</strong>をAIが自動判別してカレンダーに反映します。
+                開始日・終了日を選ぶと第1回〜第15回を自動計算します。休講日はカレンダー上の<strong>「休」ボタン</strong>を1回押すだけで切り替えられます。
               </p>
 
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*,application/pdf"
-                onChange={handleAcademicImageUpload}
-                className="hidden"
-              />
-
-              <button
-                type="button"
-                disabled={isAnalyzingImage}
-                onClick={() => fileInputRef.current?.click()}
-                className="w-full py-3 px-4 border-2 border-dashed border-indigo-400 hover:border-indigo-600 bg-white/80 hover:bg-white rounded-lg text-sm font-bold text-indigo-700 transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-              >
-                {isAnalyzingImage
-                  ? "⏳ ファイルをAI解析中..."
-                  : "📄 学事日程の画像 / PDF を選択"}
-              </button>
-
-              {selectedImageName && (
-                <div className="mt-2 text-[11px] text-slate-500 truncate">
-                  読込ファイル: {selectedImageName}
-                </div>
-              )}
-            </div>
-
-            {/* 抽出済み学事日程サマリー */}
-            {academicData.periods.length > 0 && (
-              <div className="mt-3 pt-2.5 border-t border-indigo-200/70 text-[11px] space-y-1">
-                <div className="font-bold text-indigo-900">📌 認識済みの学期期間：</div>
-                {academicData.periods.map((p, idx) => (
-                  <div key={idx} className="text-slate-700">
-                    ・<strong>{p.semester}</strong>: {p.startDate} 〜 {p.endDate}
+              <div className="space-y-2.5 text-xs">
+                <div className="bg-white/80 p-2.5 rounded-lg border border-indigo-100 space-y-1.5">
+                  <div className="font-bold text-indigo-900">前期</div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="date"
+                      value={firstPeriod.startDate}
+                      onChange={(e) =>
+                        handlePeriodChange("前期", "startDate", e.target.value)
+                      }
+                      className="flex-1 border border-slate-300 rounded px-1.5 py-1 text-[11px]"
+                    />
+                    <span className="text-slate-400">〜</span>
+                    <input
+                      type="date"
+                      value={firstPeriod.endDate}
+                      onChange={(e) =>
+                        handlePeriodChange("前期", "endDate", e.target.value)
+                      }
+                      className="flex-1 border border-slate-300 rounded px-1.5 py-1 text-[11px]"
+                    />
                   </div>
-                ))}
-                <div className="text-slate-500 pt-0.5">
-                  （休日 {academicData.holidays.length}日 / 授業実施{" "}
-                  {academicData.classSessions.length}日 反映済）
+                </div>
+
+                <div className="bg-white/80 p-2.5 rounded-lg border border-indigo-100 space-y-1.5">
+                  <div className="font-bold text-indigo-900">後期</div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="date"
+                      value={secondPeriod.startDate}
+                      onChange={(e) =>
+                        handlePeriodChange("後期", "startDate", e.target.value)
+                      }
+                      className="flex-1 border border-slate-300 rounded px-1.5 py-1 text-[11px]"
+                    />
+                    <span className="text-slate-400">〜</span>
+                    <input
+                      type="date"
+                      value={secondPeriod.endDate}
+                      onChange={(e) =>
+                        handlePeriodChange("後期", "endDate", e.target.value)
+                      }
+                      className="flex-1 border border-slate-300 rounded px-1.5 py-1 text-[11px]"
+                    />
+                  </div>
                 </div>
               </div>
-            )}
+            </div>
+
+            <div className="text-[11px] text-slate-600 pt-2 border-t border-indigo-200/70">
+              登録中の休講日：<strong>{academicData.holidays.length}日</strong> ／
+              計算済みの授業日：<strong>{computedSessions.length}日</strong>
+            </div>
           </section>
         </div>
 
@@ -776,7 +834,7 @@ export default function Home() {
                   第N回（授業回）
                 </span>
                 <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-700 font-bold">
-                  休日・休講
+                  休（クリックで切替）
                 </span>
                 <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border-l-2 border-amber-500">
                   課題期限
@@ -837,10 +895,9 @@ export default function Home() {
                               ? academicData.holidays.find((h) => h.date === dateStr)
                               : undefined;
                             const sessionInfo = dayNum
-                              ? academicData.classSessions.find(
-                                  (s) => s.date === dateStr
-                                )
+                              ? computedSessions.find((s) => s.date === dateStr)
                               : undefined;
+                            const isWeekday = dayIdx >= 1 && dayIdx <= 5;
 
                             const scheduledCoursesOnDay = sessionInfo
                               ? courses.filter(
@@ -854,7 +911,7 @@ export default function Home() {
                               <td
                                 key={dayIdx}
                                 className={`border border-slate-200 p-1.5 h-32 align-top group ${
-                                  holidayInfo ? "bg-slate-100/80" : "bg-white"
+                                  holidayInfo ? "bg-slate-100/90" : "bg-white"
                                 }`}
                               >
                                 {dayNum && (
@@ -867,7 +924,7 @@ export default function Home() {
                                         {holidayInfo && (
                                           <span
                                             title={holidayInfo.name}
-                                            className="bg-slate-600 text-white text-[10px] font-bold px-1.5 py-0.2 rounded truncate max-w-[76px]"
+                                            className="bg-slate-600 text-white text-[10px] font-bold px-1.5 py-0.2 rounded truncate max-w-[70px]"
                                           >
                                             休: {holidayInfo.name}
                                           </span>
@@ -889,14 +946,34 @@ export default function Home() {
                                         )}
                                       </div>
 
-                                      <button
-                                        type="button"
-                                        onClick={() => openCreateEventModal(dateStr)}
-                                        title={`${dateStr} に予定を追加`}
-                                        className="opacity-0 group-hover:opacity-100 text-[11px] text-indigo-600 hover:bg-indigo-50 px-1 rounded transition"
-                                      >
-                                        ＋
-                                      </button>
+                                      <div className="flex items-center gap-0.5">
+                                        {isWeekday && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleToggleHoliday(dateStr)}
+                                            title={
+                                              holidayInfo
+                                                ? "授業実施日に戻す"
+                                                : "この日を休講・休日にする"
+                                            }
+                                            className={`opacity-0 group-hover:opacity-100 text-[10px] font-bold px-1 rounded transition ${
+                                              holidayInfo
+                                                ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"
+                                                : "bg-slate-200 text-slate-600 hover:bg-slate-300"
+                                            }`}
+                                          >
+                                            {holidayInfo ? "戻" : "休"}
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => openCreateEventModal(dateStr)}
+                                          title={`${dateStr} に予定を追加`}
+                                          className="opacity-0 group-hover:opacity-100 text-[11px] text-indigo-600 hover:bg-indigo-50 px-1 rounded transition"
+                                        >
+                                          ＋
+                                        </button>
+                                      </div>
                                     </div>
 
                                     <div className="space-y-1">
