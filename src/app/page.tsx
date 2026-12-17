@@ -115,11 +115,12 @@ const PERIODS = [1, 2, 3, 4, 5];
 const CATEGORIES: CalendarCategory[] = ["課題期限", "テスト日程", "オンデマンド日程"];
 
 export default function Home() {
+  const today = new Date();
   const [rawText, setRawText] = useState("");
   const [activeTab, setActiveTab] = useState<"calendar" | "timetable">("calendar");
   const [semester, setSemester] = useState<Semester>("後期");
-  const [currentYear, setCurrentYear] = useState(2026);
-  const [currentMonth, setCurrentMonth] = useState(12);
+  const [currentYear, setCurrentYear] = useState(today.getFullYear());
+  const [currentMonth, setCurrentMonth] = useState(today.getMonth() + 1);
 
   const [events, setEvents] = useState<CalendarEvent[]>(SAMPLE_EVENTS);
   const [courses, setCourses] = useState<TimetableCourse[]>(SAMPLE_COURSES);
@@ -176,14 +177,45 @@ export default function Home() {
     }
   }, [events, courses, academicData, isStorageLoaded]);
 
+  // 月切り替えハンドラ（安全な状態更新）
+  const handlePrevMonth = () => {
+    if (currentMonth === 1) {
+      setCurrentYear((y) => y - 1);
+      setCurrentMonth(12);
+    } else {
+      setCurrentMonth((m) => m - 1);
+    }
+  };
+
+  const handleNextMonth = () => {
+    if (currentMonth === 12) {
+      setCurrentYear((y) => y + 1);
+      setCurrentMonth(1);
+    } else {
+      setCurrentMonth((m) => m + 1);
+    }
+  };
+
+  // 学期切り替えハンドラ（学事日程の開始月へ自動ジャンプ）
   const handleSemesterChange = (nextSemester: Semester) => {
     setSemester(nextSemester);
+    const targetPeriod = academicData.periods.find(
+      (p) => p.semester === nextSemester
+    );
+    if (targetPeriod) {
+      const [y, m] = targetPeriod.startDate.split("-").map(Number);
+      if (y && m) {
+        setCurrentYear(y);
+        setCurrentMonth(m);
+        return;
+      }
+    }
     if (nextSemester === "前期") {
       setCurrentYear(2026);
-      setCurrentMonth(6);
+      setCurrentMonth(4);
     } else {
       setCurrentYear(2026);
-      setCurrentMonth(12);
+      setCurrentMonth(10);
     }
   };
 
@@ -235,7 +267,6 @@ export default function Home() {
         }),
       });
 
-      // HTMLエラーページが返った場合の安全なハンドリング
       const rawResponseText = await res.text();
       if (rawResponseText.trim().startsWith("<")) {
         throw new Error(
@@ -596,6 +627,7 @@ export default function Home() {
             </div>
             <div className="mt-3 flex justify-end">
               <button
+                type="button"
                 onClick={handleAnalyzeText}
                 disabled={isAnalyzing || !rawText.trim()}
                 className="bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white text-sm font-bold px-5 py-2 rounded-lg transition shadow-sm"
@@ -675,6 +707,7 @@ export default function Home() {
         {/* 2つのメインタブ切り替え */}
         <div className="flex border-b border-slate-300 gap-2">
           <button
+            type="button"
             onClick={() => setActiveTab("calendar")}
             className={`px-6 py-3 text-sm font-bold rounded-t-lg transition ${
               activeTab === "calendar"
@@ -685,6 +718,7 @@ export default function Home() {
             📅 1. カレンダー（課題・テスト・オンデマンド・授業回数）
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab("timetable")}
             className={`px-6 py-3 text-sm font-bold rounded-t-lg transition ${
               activeTab === "timetable"
@@ -704,6 +738,7 @@ export default function Home() {
                 {(["前期", "後期"] as Semester[]).map((sem) => (
                   <button
                     key={sem}
+                    type="button"
                     onClick={() => handleSemesterChange(sem)}
                     className={`px-4 py-1.5 text-sm font-bold rounded-md transition ${
                       semester === sem
@@ -718,14 +753,8 @@ export default function Home() {
 
               <div className="flex items-center gap-3">
                 <button
-                  onClick={() => {
-                    if (currentMonth === 1) {
-                      setCurrentYear((y) => y - 1);
-                      setCurrentMonth(12);
-                    } else {
-                      setCurrentMonth((m) => m - 1);
-                    }
-                  }}
+                  type="button"
+                  onClick={handlePrevMonth}
                   className="px-3 py-1 border border-slate-300 rounded hover:bg-slate-100 text-sm"
                 >
                   ◀ 前月
@@ -734,14 +763,8 @@ export default function Home() {
                   {currentYear}年 {currentMonth}月（{semester}）
                 </span>
                 <button
-                  onClick={() => {
-                    if (currentMonth === 12) {
-                      setCurrentYear((y) => y + 1);
-                      setCurrentMonth(1);
-                    } else {
-                      setCurrentMonth((m) => m + 1);
-                    }
-                  }}
+                  type="button"
+                  onClick={handleNextMonth}
                   className="px-3 py-1 border border-slate-300 rounded hover:bg-slate-100 text-sm"
                 >
                   次月 ▶
@@ -918,6 +941,7 @@ export default function Home() {
                 {(["前期", "後期"] as Semester[]).map((sem) => (
                   <button
                     key={sem}
+                    type="button"
                     onClick={() => setSemester(sem)}
                     className={`px-4 py-1.5 text-sm font-bold rounded-md transition ${
                       semester === sem
