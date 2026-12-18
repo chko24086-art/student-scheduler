@@ -196,7 +196,7 @@ export default function Home() {
     text: string;
   }>({
     type: "info",
-    text: "右上の「学期期間」を設定すると授業回数（第1回〜第15回）が自動計算されます。各日付の「休」ボタンで休講もすぐ切り替えられます。",
+    text: "日付をクリックすると予定・授業の詳細を拡大表示できます。右上の「学期期間」で回数計算、「休」ボタンで休講を切り替えられます。",
   });
 
   // 科目編集・新規追加モーダル用 state
@@ -206,6 +206,9 @@ export default function Home() {
   // カレンダー予定編集・新規追加モーダル用 state
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
   const [isNewEvent, setIsNewEvent] = useState(false);
+
+  // 日付詳細（拡大表示）モーダル用 state
+  const [selectedDateStr, setSelectedDateStr] = useState<string | null>(null);
 
   // 初回マウント時に今日の年月をセット & localStorage からデータを復元
   useEffect(() => {
@@ -260,7 +263,14 @@ export default function Home() {
     } catch (e) {
       console.error("Failed to save schedule to localStorage:", e);
     }
-  }, [events, courses, academicData.periods, academicData.holidays, computedSessions, isStorageLoaded]);
+  }, [
+    events,
+    courses,
+    academicData.periods,
+    academicData.holidays,
+    computedSessions,
+    isStorageLoaded,
+  ]);
 
   // 学期期間の変更
   const handlePeriodChange = (
@@ -286,7 +296,9 @@ export default function Home() {
     });
     setStatusMsg({
       type: "success",
-      text: `📅 ${targetSemester}の${field === "startDate" ? "開始日" : "終了日"}を更新し、授業回数を再計算しました。`,
+      text: `📅 ${targetSemester}の${
+        field === "startDate" ? "開始日" : "終了日"
+      }を更新し、授業回数を再計算しました。`,
     });
   };
 
@@ -913,9 +925,14 @@ export default function Home() {
                             return (
                               <td
                                 key={dayIdx}
-                                className={`border border-slate-200 p-1.5 h-32 align-top group ${
-                                  holidayInfo ? "bg-slate-100/90" : "bg-white"
-                                }`}
+                                onClick={() => {
+                                  if (dayNum) setSelectedDateStr(dateStr);
+                                }}
+                                className={`border border-slate-200 p-1.5 h-32 align-top group transition ${
+                                  dayNum
+                                    ? "cursor-pointer hover:ring-2 hover:ring-inset hover:ring-indigo-300"
+                                    : ""
+                                } ${holidayInfo ? "bg-slate-100/90" : "bg-white"}`}
                               >
                                 {dayNum && (
                                   <>
@@ -953,7 +970,10 @@ export default function Home() {
                                         {isWeekday && (
                                           <button
                                             type="button"
-                                            onClick={() => handleToggleHoliday(dateStr)}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              handleToggleHoliday(dateStr);
+                                            }}
                                             title={
                                               holidayInfo
                                                 ? "授業実施日に戻す"
@@ -970,7 +990,10 @@ export default function Home() {
                                         )}
                                         <button
                                           type="button"
-                                          onClick={() => openCreateEventModal(dateStr)}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            openCreateEventModal(dateStr);
+                                          }}
                                           title={`${dateStr} に予定を追加`}
                                           className="opacity-0 group-hover:opacity-100 text-[11px] text-indigo-600 hover:bg-indigo-50 px-1 rounded transition"
                                         >
@@ -984,7 +1007,10 @@ export default function Home() {
                                         <button
                                           key={ev.id}
                                           type="button"
-                                          onClick={() => openEditEventModal(ev)}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            openEditEventModal(ev);
+                                          }}
                                           className={`w-full text-left p-1 rounded text-[11px] leading-tight transition cursor-pointer ${getCategoryBadgeStyle(
                                             ev.category
                                           )}`}
@@ -1152,6 +1178,183 @@ export default function Home() {
           </section>
         )}
       </div>
+
+      {/* 日付詳細（拡大表示）モーダル */}
+      {selectedDateStr && (() => {
+        const selectedEvents = events.filter(
+          (e) => e.date === selectedDateStr && e.semester === semester
+        );
+        const selectedHoliday = academicData.holidays.find(
+          (h) => h.date === selectedDateStr
+        );
+        const selectedSession = computedSessions.find(
+          (s) => s.date === selectedDateStr
+        );
+        const selectedDateObj = new Date(`${selectedDateStr}T00:00:00`);
+        const dayIndex = selectedDateObj.getDay();
+        const isWeekday = dayIndex >= 1 && dayIndex <= 5;
+        const dayLabel = ["日", "月", "火", "水", "木", "金", "土"][dayIndex] ?? "";
+        const scheduledCourses = selectedSession
+          ? courses
+              .filter(
+                (c) =>
+                  c.semester === selectedSession.semester &&
+                  c.day === selectedSession.dayOfWeek
+              )
+              .sort((a, b) => a.period - b.period)
+          : [];
+
+        return (
+          <div
+            className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50"
+            onClick={() => setSelectedDateStr(null)}
+          >
+            <div
+              className="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-6 space-y-5 max-h-[85vh] overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* ヘッダー */}
+              <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-xl font-bold text-slate-800">
+                      {selectedDateStr}（{dayLabel}）
+                    </h3>
+                    {selectedHoliday ? (
+                      <span className="bg-slate-600 text-white text-xs font-bold px-2.5 py-0.5 rounded-full">
+                        休講・休日: {selectedHoliday.name}
+                      </span>
+                    ) : selectedSession ? (
+                      <span className="bg-indigo-100 text-indigo-800 text-xs font-bold px-2.5 py-0.5 rounded-full">
+                        {selectedSession.semester}・{selectedSession.dayOfWeek}曜 第
+                        {selectedSession.sessionNumber}回
+                      </span>
+                    ) : (
+                      <span className="bg-slate-100 text-slate-600 text-xs font-bold px-2.5 py-0.5 rounded-full">
+                        授業期間外 / 休日
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDateStr(null)}
+                  className="text-slate-400 hover:text-slate-700 text-lg font-bold px-2 py-0.5 rounded-lg hover:bg-slate-100"
+                  aria-label="閉じる"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* アクションバー */}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = selectedDateStr;
+                    setSelectedDateStr(null);
+                    openCreateEventModal(target);
+                  }}
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-3.5 py-2 rounded-lg transition shadow-sm"
+                >
+                  ＋ この日に予定を追加
+                </button>
+                {isWeekday && (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleHoliday(selectedDateStr)}
+                    className={`text-xs font-bold px-3.5 py-2 rounded-lg border transition ${
+                      selectedHoliday
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100"
+                        : "bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200"
+                    }`}
+                  >
+                    {selectedHoliday ? "授業実施日に戻す" : "この日を休講・休日にする"}
+                  </button>
+                )}
+              </div>
+
+              {/* その日の予定（課題・テスト・オンデマンド） */}
+              <div className="space-y-2">
+                <h4 className="text-sm font-bold text-slate-700">
+                  📌 この日の予定（{selectedEvents.length}件）
+                </h4>
+                {selectedEvents.length > 0 ? (
+                  <div className="space-y-2">
+                    {selectedEvents.map((ev) => (
+                      <div
+                        key={ev.id}
+                        className={`p-3 rounded-lg flex items-start justify-between gap-3 ${getCategoryBadgeStyle(
+                          ev.category
+                        )}`}
+                      >
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="text-xs font-bold">
+                            [{ev.category}] {ev.courseName}
+                          </div>
+                          <div className="text-sm font-semibold break-words">
+                            {ev.title}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedDateStr(null);
+                            openEditEventModal(ev);
+                          }}
+                          className="shrink-0 bg-white/90 hover:bg-white text-slate-700 border border-slate-300 text-xs font-bold px-2.5 py-1 rounded-md transition"
+                        >
+                          編集
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-400 bg-slate-50 border border-dashed border-slate-200 rounded-lg p-3">
+                    この日に登録されている課題・テスト・オンデマンド予定はありません。
+                  </p>
+                )}
+              </div>
+
+              {/* その日の時間割科目 */}
+              {!selectedHoliday && selectedSession && (
+                <div className="space-y-2">
+                  <h4 className="text-sm font-bold text-slate-700">
+                    🏫 この日の授業科目（{selectedSession.dayOfWeek}曜・第
+                    {selectedSession.sessionNumber}回）
+                  </h4>
+                  {scheduledCourses.length > 0 ? (
+                    <div className="space-y-2">
+                      {scheduledCourses.map((c) => (
+                        <div
+                          key={c.id}
+                          className="bg-indigo-50/70 border border-indigo-200 rounded-lg p-3 space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-indigo-950 text-sm">
+                              {c.period}限：{c.courseName}
+                            </span>
+                            <span className="bg-indigo-600 text-white text-[10px] font-bold px-2 py-0.5 rounded">
+                              {c.credits}単位
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-600">
+                            評価基準：{c.gradingCriteria}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-400 bg-slate-50 border border-dashed border-slate-200 rounded-lg p-3">
+                      {selectedSession.dayOfWeek}曜に登録されている時間割科目はありません。
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 科目 編集・新規追加モーダル */}
       {editingCourse && (
