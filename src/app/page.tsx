@@ -187,6 +187,74 @@ function hasExplicitDayAndPeriod(text: string): boolean {
   return hasDay && hasPeriod;
 }
 
+/**
+ * シラバスの授業計画（「1」「2」...「13」など）から
+ * 「試験」「テスト」「小テスト」「オンデマンド」を含む回番号を抽出し、
+ * 曜日・学期に該当する実際の日付（YYYY-MM-DD）へ変換する
+ */
+function extractSessionEventsFromSyllabusText(
+  rawText: string,
+  course: TimetableCourse,
+  sessions: ClassSessionMapping[]
+): CalendarEvent[] {
+  const lines = rawText.split(/\r?\n/);
+  const result: CalendarEvent[] = [];
+  let currentSessionNum: number | null = null;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+
+    // 「13	これまでの内容に関する筆記試験...」や「第13回 ...」を検出
+    const match = trimmed.match(/^(?:第\s*)?([1-9]|1[0-5])(?:\s*回)?[\s\t :：]/);
+    if (match) {
+      currentSessionNum = Number(match[1]);
+    }
+
+    if (currentSessionNum === null) continue;
+
+    const targetSession = sessions.find(
+      (s) =>
+        s.semester === course.semester &&
+        s.dayOfWeek === course.day &&
+        s.sessionNumber === currentSessionNum
+    );
+    if (!targetSession) continue;
+
+    // 試験・テスト・小テスト
+    if (/(筆記試験|期末試験|中間試験|授業内試験|確認テスト|小テスト|テスト|試験)/.test(trimmed)) {
+      const title = `第${currentSessionNum}回 試験・テスト`;
+      if (!result.some((e) => e.date === targetSession.date && e.category === "テスト日程")) {
+        result.push({
+          id: `evt-auto-test-${Date.now()}-${currentSessionNum}`,
+          date: targetSession.date,
+          semester: course.semester,
+          category: "テスト日程",
+          courseName: course.courseName,
+          title,
+        });
+      }
+    }
+
+    // オンデマンド型授業
+    if (/オンデマンド型授業|オンデマンド/.test(trimmed)) {
+      const title = `第${currentSessionNum}回 オンデマンド授業`;
+      if (!result.some((e) => e.date === targetSession.date && e.category === "オンデマンド日程")) {
+        result.push({
+          id: `evt-auto-od-${Date.now()}-${currentSessionNum}`,
+          date: targetSession.date,
+          semester: course.semester,
+          category: "オンデマンド日程",
+          courseName: course.courseName,
+          title,
+        });
+      }
+    }
+  }
+
+  return result;
+}
+
 export default function Home() {
   const [rawText, setRawText] = useState("");
   const [activeTab, setActiveTab] = useState<"calendar" | "timetable">("calendar");
@@ -214,6 +282,7 @@ export default function Home() {
   const [editingCourse, setEditingCourse] = useState<TimetableCourse | null>(null);
   const [isNewCourse, setIsNewCourse] = useState(false);
   const [isCourseSchedulePrompt, setIsCourseSchedulePrompt] = useState(false);
+  const [pendingSyllabusText, setPendingSyllabusText] = useState<string>("");
 
   // カレンダー予定編集・新規追加モーダル用 state
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
@@ -481,6 +550,18 @@ export default function Home() {
       return [...filtered, normalized];
     });
 
+    if (isCourseSchedulePrompt && pendingSyllabusText) {
+      const autoEvents = extractSessionEventsFromSyllabusText(
+        pendingSyllabusText,
+        normalized,
+        computedSessions
+      );
+      if (autoEvents.length > 0) {
+        setEvents((prev) => [...prev, ...autoEvents]);
+      }
+      setPendingSyllabusText("");
+    }
+
     setStatusMsg({
       type: "success",
       text: `✅ 科目「${normalized.courseName}」（${normalized.semester}・${normalized.day}曜${normalized.period}限）を保存しました！`,
@@ -557,7 +638,10 @@ export default function Home() {
       const res = await fetch("/api/parse", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rawText: submittedText }),
+        body: JSON.stringify({
+          rawText: submittedText,
+          classSessions: computedSessions,
+        }),
       });
 
       const data = await res.json();
@@ -576,6 +660,14 @@ export default function Home() {
 
       if (parsed.timetableCourses.length > 0) {
         if (scheduleIncluded) {
+          // 授業計画内の試験・テスト・オンデマンドを自動抽出してカレンダーへ追加
+          const autoEvents = parsed.timetableCourses.flatMap((c) =>
+            extractSessionEventsFromSyllabusText(submittedText, c, computedSessions)
+          );
+          if (autoEvents.length > 0) {
+            setEvents((prev) => [...prev, ...autoEvents]);
+          }
+
           // 元テキストに「何曜何限」が含まれている場合はモーダルを出さず即座に時間割へ反映
           setCourses((prev) => {
             const updated = [...prev];
@@ -594,9 +686,14 @@ export default function Home() {
 
           setStatusMsg({
             type: "success",
-            text: `✨ AI仕分け完了${engineNote}：カレンダー日程 ${parsed.calendarEvents.length}件、時間割科目 ${parsed.timetableCourses.length}件 を即座に反映しました！`,
+            text: `✨ AI仕分け完了${engineNote}：カレンダー日程 ${
+              parsed.calendarEvents.length + autoEvents.length
+            }件、時間割科目 ${parsed.timetableCourses.length}件 を即座に反映しました！`,
           });
         } else {
+          // モーダルで曜日・時限が確定した後に自動計算できるよう元テキストを保持
+          setPendingSyllabusText(submittedText);
+
           // 「何曜何限」が含まれていない場合は、最初の1科目を編集モーダルで開いて入力を促す
           const [firstCourse, ...restCourses] = parsed.timetableCourses;
           if (restCourses.length > 0) {
@@ -608,7 +705,7 @@ export default function Home() {
 
           setStatusMsg({
             type: "info",
-            text: `⚠️ 曜日・時限の情報が見つからなかったため、入力画面を表示しました。曜日と時限を選択して保存してください（カレンダー日程 ${parsed.calendarEvents.length}件は保存済み）。`,
+            text: `⚠️ 曜日・時限の情報が見つからなかったため、入力画面を表示しました。曜日と時限を選択して保存すると、授業計画内の試験・オンデマンド回も自動でカレンダーに反映されます。`,
           });
         }
       } else {
@@ -1412,7 +1509,7 @@ export default function Home() {
             </h3>
             {isCourseSchedulePrompt && (
               <div className="bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-lg p-2.5">
-                読み込んだ文章に「何曜何限」の情報が含まれていませんでした。下の曜日・時限を選択して保存すると時間割に反映されます。
+                読み込んだ文章に「何曜何限」の情報が含まれていませんでした。下の曜日・時限を選択して保存すると、時間割と授業計画の試験・オンデマンド日程がカレンダーに反映されます。
               </div>
             )}
             <form onSubmit={handleSaveCourse} className="space-y-3 text-sm">
@@ -1542,6 +1639,7 @@ export default function Home() {
                   onClick={() => {
                     setEditingCourse(null);
                     setIsCourseSchedulePrompt(false);
+                    setPendingSyllabusText("");
                   }}
                   className="px-4 py-2 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-100"
                 >
