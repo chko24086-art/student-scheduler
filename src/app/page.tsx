@@ -128,10 +128,6 @@ const JS_DAY_TO_JA: Record<number, DayOfWeek | null> = {
   6: null,
 };
 
-/**
- * 学期期間（開始日〜終了日）と休講日リストから、
- * 曜日ごとの第1回〜第15回マッピングを100%正確に自動計算する
- */
 function calculateClassSessions(
   periods: AcademicCalendarResult["periods"],
   holidays: AcademicCalendarResult["holidays"]
@@ -176,9 +172,6 @@ function calculateClassSessions(
   return sessions;
 }
 
-/**
- * 元テキストに「曜日（月〜金）」と「時限（1〜5限）」の両方が含まれているか判定する
- */
 function hasExplicitDayAndPeriod(text: string): boolean {
   const hasDay = /([月火水木金]曜(日)?|[月火水木金][・\s]*[1-5１-５](限|時限)|[月火水木金]曜日?)/.test(
     text
@@ -187,11 +180,6 @@ function hasExplicitDayAndPeriod(text: string): boolean {
   return hasDay && hasPeriod;
 }
 
-/**
- * シラバスの授業計画（「1」「2」...「13」など）から
- * 「試験」「テスト」「小テスト」「オンデマンド」を含む回番号を抽出し、
- * 曜日・学期に該当する実際の日付（YYYY-MM-DD）へ変換する
- */
 function extractSessionEventsFromSyllabusText(
   rawText: string,
   course: TimetableCourse,
@@ -205,7 +193,6 @@ function extractSessionEventsFromSyllabusText(
     const trimmed = line.trim();
     if (!trimmed) continue;
 
-    // 「13	これまでの内容に関する筆記試験...」や「第13回 ...」を検出
     const match = trimmed.match(/^(?:第\s*)?([1-9]|1[0-5])(?:\s*回)?[\s\t :：]/);
     if (match) {
       currentSessionNum = Number(match[1]);
@@ -221,7 +208,6 @@ function extractSessionEventsFromSyllabusText(
     );
     if (!targetSession) continue;
 
-    // 試験・テスト・小テスト
     if (/(筆記試験|期末試験|中間試験|授業内試験|確認テスト|小テスト|テスト|試験)/.test(trimmed)) {
       const title = `第${currentSessionNum}回 試験・テスト`;
       if (!result.some((e) => e.date === targetSession.date && e.category === "テスト日程")) {
@@ -236,7 +222,6 @@ function extractSessionEventsFromSyllabusText(
       }
     }
 
-    // オンデマンド型授業
     if (/オンデマンド型授業|オンデマンド/.test(trimmed)) {
       const title = `第${currentSessionNum}回 オンデマンド授業`;
       if (!result.some((e) => e.date === targetSession.date && e.category === "オンデマンド日程")) {
@@ -280,7 +265,7 @@ export default function Home() {
     text: string;
   }>({
     type: "info",
-    text: "日付をクリックすると予定・授業の詳細を拡大表示できます。右上の「学期期間」で回数計算、「長期休み一括追加」や「休」ボタンで休講を切り替えられます。",
+    text: "日付をタップすると予定・授業の詳細を拡大表示できます。スマホでもタブレットでもそのまま使えます。",
   });
 
   // 科目編集・新規追加モーダル用 state
@@ -296,7 +281,6 @@ export default function Home() {
   // 日付詳細（拡大表示）モーダル用 state
   const [selectedDateStr, setSelectedDateStr] = useState<string | null>(null);
 
-  // 初回マウント時に今日の年月をセット & localStorage からデータを復元
   useEffect(() => {
     const now = new Date();
     setCurrentYear(now.getFullYear());
@@ -326,13 +310,11 @@ export default function Home() {
     }
   }, []);
 
-  // 期間と休講日から常に最新の授業回数を自動計算
   const computedSessions = useMemo(
     () => calculateClassSessions(academicData.periods, academicData.holidays),
     [academicData.periods, academicData.holidays]
   );
 
-  // 変更されるたびに localStorage へ自動保存
   useEffect(() => {
     if (!isStorageLoaded) return;
     try {
@@ -358,7 +340,6 @@ export default function Home() {
     isStorageLoaded,
   ]);
 
-  // 学期期間の変更
   const handlePeriodChange = (
     targetSemester: Semester,
     field: "startDate" | "endDate",
@@ -388,7 +369,6 @@ export default function Home() {
     });
   };
 
-  // ワンクリック休講／授業切り替え
   const handleToggleHoliday = (dateStr: string) => {
     setAcademicData((prev) => {
       const isHoliday = prev.holidays.some((h) => h.date === dateStr);
@@ -414,7 +394,6 @@ export default function Home() {
     });
   };
 
-  // 長期休み・連休を一括で休講にする
   const handleAddBulkHolidays = () => {
     if (!bulkHolidayStart || !bulkHolidayEnd) {
       setStatusMsg({
@@ -458,7 +437,6 @@ export default function Home() {
     });
   };
 
-  // 指定期間の休講を一括解除する
   const handleRemoveBulkHolidays = () => {
     if (!bulkHolidayStart || !bulkHolidayEnd) return;
     const start = new Date(`${bulkHolidayStart}T00:00:00`);
@@ -486,7 +464,6 @@ export default function Home() {
     });
   };
 
-  // 月切り替えハンドラ
   const handlePrevMonth = () => {
     if (currentMonth === 1) {
       setCurrentYear((y) => y - 1);
@@ -505,7 +482,6 @@ export default function Home() {
     }
   };
 
-  // 学期切り替えハンドラ（設定済みの開始月へ自動ジャンプ）
   const handleSemesterChange = (nextSemester: Semester) => {
     setSemester(nextSemester);
     const targetPeriod = academicData.periods.find(
@@ -521,7 +497,6 @@ export default function Home() {
     }
   };
 
-  // Googleカレンダー一括インポート用 .ics ファイルダウンロード
   const handleExportICS = () => {
     const icsContent = generateICSContent(events, courses);
     const blob = new Blob([icsContent], { type: "text/calendar;charset=utf-8;" });
@@ -536,11 +511,10 @@ export default function Home() {
 
     setStatusMsg({
       type: "success",
-      text: "📆 Googleカレンダー取り込み用ファイル（.ics）をダウンロードしました！Googleカレンダーの「設定 ＞ インポート」から一括反映できます。",
+      text: "📆 Googleカレンダー取り込み用ファイル（.ics）をダウンロードしました！",
     });
   };
 
-  // 全データクリア
   const handleClearAll = () => {
     if (!window.confirm("登録されているすべての予定・時間割・休講設定を消去しますか？"))
       return;
@@ -549,11 +523,10 @@ export default function Home() {
     setAcademicData(DEFAULT_ACADEMIC);
     setStatusMsg({
       type: "info",
-      text: "🗑️ 予定・時間割・休講設定をクリアしました（学期期間のみ初期値に戻しました）。",
+      text: "🗑️ 予定・時間割・休講設定をクリアしました。",
     });
   };
 
-  // サンプルデータへ復元
   const handleResetToSample = () => {
     if (!window.confirm("現在のデータを初期サンプルデータに戻しますか？")) return;
     setEvents(SAMPLE_EVENTS);
@@ -565,7 +538,6 @@ export default function Home() {
     });
   };
 
-  // --- 科目削除・編集ハンドラ ---
   const handleDeleteCourse = (course: TimetableCourse) => {
     if (
       !window.confirm(
@@ -647,7 +619,6 @@ export default function Home() {
     setIsCourseSchedulePrompt(false);
   };
 
-  // --- カレンダー予定削除・編集ハンドラ ---
   const openCreateEventModal = (defaultDate?: string) => {
     const fallbackDate = `${currentYear}-${String(currentMonth).padStart(2, "0")}-01`;
     setIsNewEvent(true);
@@ -701,7 +672,6 @@ export default function Home() {
     });
   };
 
-  // テキスト解析 API 呼び出し
   const handleAnalyzeText = async () => {
     if (!rawText.trim() || isAnalyzing) return;
 
@@ -737,7 +707,6 @@ export default function Home() {
 
       if (parsed.timetableCourses.length > 0) {
         if (scheduleIncluded) {
-          // 授業計画内の試験・テスト・オンデマンドを自動抽出してカレンダーへ追加
           const autoEvents = parsed.timetableCourses.flatMap((c) =>
             extractSessionEventsFromSyllabusText(submittedText, c, computedSessions)
           );
@@ -745,7 +714,6 @@ export default function Home() {
             setEvents((prev) => [...prev, ...autoEvents]);
           }
 
-          // 元テキストに「何曜何限」が含まれている場合はモーダルを出さず即座に時間割へ反映
           setCourses((prev) => {
             const updated = [...prev];
             for (const newCourse of parsed.timetableCourses) {
@@ -765,13 +733,11 @@ export default function Home() {
             type: "success",
             text: `✨ AI仕分け完了${engineNote}：カレンダー日程 ${
               parsed.calendarEvents.length + autoEvents.length
-            }件、時間割科目 ${parsed.timetableCourses.length}件 を即座に反映しました！`,
+            }件、時間割科目 ${parsed.timetableCourses.length}件 を反映しました！`,
           });
         } else {
-          // モーダルで曜日・時限が確定した後に自動計算できるよう元テキストを保持
           setPendingSyllabusText(submittedText);
 
-          // 「何曜何限」が含まれていない場合は、最初の1科目を編集モーダルで開いて入力を促す
           const [firstCourse, ...restCourses] = parsed.timetableCourses;
           if (restCourses.length > 0) {
             setCourses((prev) => [...prev, ...restCourses]);
@@ -782,13 +748,13 @@ export default function Home() {
 
           setStatusMsg({
             type: "info",
-            text: `⚠️ 曜日・時限の情報が見つからなかったため、入力画面を表示しました。曜日と時限を選択して保存すると、授業計画内の試験・オンデマンド回も自動でカレンダーに反映されます。`,
+            text: `⚠️ 曜日・時限が見つからなかったため、入力画面を表示しました。保存すると試験・オンデマンド日程もカレンダーに反映されます。`,
           });
         }
       } else {
         setStatusMsg({
           type: "success",
-          text: `✨ AI仕分け完了${engineNote}：カレンダー日程 ${parsed.calendarEvents.length}件、時間割科目 0件 を保存しました！`,
+          text: `✨ AI仕分け完了${engineNote}：カレンダー日程 ${parsed.calendarEvents.length}件を保存しました！`,
         });
       }
 
@@ -809,6 +775,24 @@ export default function Home() {
     ...Array(firstDayOfWeek).fill(null),
     ...Array.from({ length: daysInMonth }, (_, i) => i + 1),
   ];
+
+  // スマホ用：今月の日付リスト
+  const monthDaysList = Array.from({ length: daysInMonth }, (_, i) => {
+    const dayNum = i + 1;
+    const dateStr = `${currentYear}-${String(currentMonth).padStart(
+      2,
+      "0"
+    )}-${String(dayNum).padStart(2, "0")}`;
+    const dObj = new Date(`${dateStr}T00:00:00`);
+    const dayIdx = dObj.getDay();
+    const dayLabel = ["日", "月", "火", "水", "木", "金", "土"][dayIdx] ?? "";
+    const dayEvents = events.filter(
+      (e) => e.date === dateStr && e.semester === semester
+    );
+    const holidayInfo = academicData.holidays.find((h) => h.date === dateStr);
+    const sessionInfo = computedSessions.find((s) => s.date === dateStr);
+    return { dayNum, dateStr, dayIdx, dayLabel, dayEvents, holidayInfo, sessionInfo };
+  });
 
   const getCategoryBadgeStyle = (category: CalendarEvent["category"]) => {
     switch (category) {
@@ -833,54 +817,55 @@ export default function Home() {
   };
 
   return (
-    <main className="min-h-screen bg-slate-50 text-slate-800 p-4 md:p-8">
-      <div className="max-w-6xl mx-auto space-y-6">
+    <main className="min-h-screen bg-slate-50 text-slate-800 p-3 sm:p-5 md:p-8">
+      <div className="max-w-6xl mx-auto space-y-4 sm:space-y-6">
         {/* ヘッダー */}
         <header className="flex flex-col md:flex-row md:items-center justify-between border-b border-slate-200 pb-4 gap-3">
           <div>
-            <div className="flex items-center gap-2.5">
-              <h1 className="text-2xl font-bold text-indigo-700">AI-Scheduler</h1>
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h1 className="text-xl sm:text-2xl font-bold text-indigo-700">
+                AI-Scheduler
+              </h1>
               <span className="bg-emerald-100 text-emerald-800 text-[11px] font-bold px-2.5 py-0.5 rounded-full">
                 自動保存 ON
               </span>
             </div>
-            <p className="text-sm text-slate-500 mt-0.5">
-              シラバスや連絡文のAI仕分け ＋ かんたんカレンダー設定で授業回数・休講・課題を一元管理
+            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+              シラバスAI仕分け ＋ かんたんカレンダー設定で授業回数・休講・課題を一元管理
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleExportICS}
-              className="text-xs font-bold px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition shadow-sm flex items-center gap-1"
+              className="flex-1 sm:flex-none text-xs font-bold px-3 py-2 sm:py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition shadow-sm"
             >
-              📆 Googleカレンダーに一括同期 (.ics)
+              📆 Gカレンダー同期 (.ics)
             </button>
             <button
               type="button"
               onClick={handleClearAll}
-              className="text-xs font-medium px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 transition"
+              className="text-xs font-medium px-3 py-2 sm:py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 transition"
             >
-              全データクリア
+              全クリア
             </button>
             <button
               type="button"
               onClick={handleResetToSample}
-              className="text-xs font-medium px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 transition"
+              className="text-xs font-medium px-3 py-2 sm:py-1.5 rounded-lg border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 transition"
             >
-              サンプルに戻す
+              サンプル復元
             </button>
           </div>
         </header>
 
-        {/* 上段（2カラム：左＝シラバス連絡テキスト / 右＝学期期間の簡単設定） */}
+        {/* 上段（2カラム：左＝シラバス連絡テキスト / 右＝学期期間・長期休み設定） */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          {/* 左2カラム：シラバス・連絡文テキスト入力 */}
-          <section className="lg:col-span-2 bg-white p-5 rounded-xl shadow-sm border border-slate-200 flex flex-col justify-between">
+          <section className="lg:col-span-2 bg-white p-4 sm:p-5 rounded-xl shadow-sm border border-slate-200 flex flex-col justify-between">
             <div>
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
-                <h2 className="text-base font-bold flex items-center gap-2">
+                <h2 className="text-sm sm:text-base font-bold flex items-center gap-2">
                   <span>🤖</span> シラバス・連絡文 AI自動仕分け
                 </h2>
                 <button
@@ -908,21 +893,20 @@ export default function Home() {
                 type="button"
                 onClick={handleAnalyzeText}
                 disabled={isAnalyzing || !rawText.trim()}
-                className="bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white text-sm font-bold px-5 py-2 rounded-lg transition shadow-sm"
+                className="w-full sm:w-auto bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white text-sm font-bold px-5 py-2.5 sm:py-2 rounded-lg transition shadow-sm"
               >
                 {isAnalyzing ? "AI解析中..." : "AIで自動仕分け・格納する"}
               </button>
             </div>
           </section>
 
-          {/* 右1カラム：学期期間・長期休みのかんたん設定 */}
-          <section className="bg-gradient-to-br from-indigo-50/80 to-sky-50/80 p-5 rounded-xl shadow-sm border border-indigo-200 flex flex-col justify-between space-y-3">
+          <section className="bg-gradient-to-br from-indigo-50/80 to-sky-50/80 p-4 sm:p-5 rounded-xl shadow-sm border border-indigo-200 flex flex-col justify-between space-y-3">
             <div>
-              <h2 className="text-base font-bold text-indigo-950 flex items-center gap-2 mb-1">
+              <h2 className="text-sm sm:text-base font-bold text-indigo-950 flex items-center gap-2 mb-1">
                 <span>⚙️</span> 学期期間・長期休み設定
               </h2>
               <p className="text-xs text-slate-600 leading-relaxed mb-3">
-                開始日・終了日を選ぶと第1回〜第15回を自動計算します。休講日は<strong>「長期休み一括追加」</strong>か各日の<strong>「休」ボタン</strong>で設定できます。
+                開始日・終了日で第1回〜第15回を自動計算します。休講日は一括追加か日付タップで設定できます。
               </p>
 
               <div className="space-y-2.5 text-xs">
@@ -935,7 +919,7 @@ export default function Home() {
                       onChange={(e) =>
                         handlePeriodChange("前期", "startDate", e.target.value)
                       }
-                      className="flex-1 border border-slate-300 rounded px-1.5 py-1 text-[11px]"
+                      className="flex-1 min-w-0 border border-slate-300 rounded px-1.5 py-1.5 text-[11px]"
                     />
                     <span className="text-slate-400">〜</span>
                     <input
@@ -944,7 +928,7 @@ export default function Home() {
                       onChange={(e) =>
                         handlePeriodChange("前期", "endDate", e.target.value)
                       }
-                      className="flex-1 border border-slate-300 rounded px-1.5 py-1 text-[11px]"
+                      className="flex-1 min-w-0 border border-slate-300 rounded px-1.5 py-1.5 text-[11px]"
                     />
                   </div>
                 </div>
@@ -958,7 +942,7 @@ export default function Home() {
                       onChange={(e) =>
                         handlePeriodChange("後期", "startDate", e.target.value)
                       }
-                      className="flex-1 border border-slate-300 rounded px-1.5 py-1 text-[11px]"
+                      className="flex-1 min-w-0 border border-slate-300 rounded px-1.5 py-1.5 text-[11px]"
                     />
                     <span className="text-slate-400">〜</span>
                     <input
@@ -967,12 +951,11 @@ export default function Home() {
                       onChange={(e) =>
                         handlePeriodChange("後期", "endDate", e.target.value)
                       }
-                      className="flex-1 border border-slate-300 rounded px-1.5 py-1 text-[11px]"
+                      className="flex-1 min-w-0 border border-slate-300 rounded px-1.5 py-1.5 text-[11px]"
                     />
                   </div>
                 </div>
 
-                {/* 長期休み・連休の一括追加 */}
                 <div className="bg-white/90 p-2.5 rounded-lg border border-sky-200 space-y-1.5">
                   <div className="font-bold text-sky-900">
                     🏖️ 長期休み・連休を一括設定
@@ -982,14 +965,14 @@ export default function Home() {
                       type="date"
                       value={bulkHolidayStart}
                       onChange={(e) => setBulkHolidayStart(e.target.value)}
-                      className="flex-1 border border-slate-300 rounded px-1.5 py-1 text-[11px]"
+                      className="flex-1 min-w-0 border border-slate-300 rounded px-1.5 py-1.5 text-[11px]"
                     />
                     <span className="text-slate-400">〜</span>
                     <input
                       type="date"
                       value={bulkHolidayEnd}
                       onChange={(e) => setBulkHolidayEnd(e.target.value)}
-                      className="flex-1 border border-slate-300 rounded px-1.5 py-1 text-[11px]"
+                      className="flex-1 min-w-0 border border-slate-300 rounded px-1.5 py-1.5 text-[11px]"
                     />
                   </div>
                   <input
@@ -997,20 +980,20 @@ export default function Home() {
                     value={bulkHolidayName}
                     onChange={(e) => setBulkHolidayName(e.target.value)}
                     placeholder="名称（例：冬休み、GW、春休み）"
-                    className="w-full border border-slate-300 rounded px-2 py-1 text-[11px]"
+                    className="w-full border border-slate-300 rounded px-2 py-1.5 text-[11px]"
                   />
                   <div className="flex items-center gap-1.5 pt-0.5">
                     <button
                       type="button"
                       onClick={handleAddBulkHolidays}
-                      className="flex-1 bg-sky-600 hover:bg-sky-700 text-white font-bold py-1.5 rounded text-[11px] transition"
+                      className="flex-1 bg-sky-600 hover:bg-sky-700 text-white font-bold py-2 sm:py-1.5 rounded text-[11px] transition"
                     >
                       一括で休講にする
                     </button>
                     <button
                       type="button"
                       onClick={handleRemoveBulkHolidays}
-                      className="px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-bold py-1.5 rounded text-[11px] transition"
+                      className="px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-bold py-2 sm:py-1.5 rounded text-[11px] transition"
                     >
                       解除
                     </button>
@@ -1026,9 +1009,9 @@ export default function Home() {
           </section>
         </div>
 
-        {/* 共通ステータスメッセージバー */}
+        {/* ステータスメッセージ */}
         <div
-          className={`px-4 py-2.5 rounded-lg text-xs font-medium border ${
+          className={`px-3.5 py-2.5 rounded-lg text-xs font-medium border ${
             statusMsg.type === "error"
               ? "bg-rose-50 border-rose-200 text-rose-700"
               : statusMsg.type === "success"
@@ -1039,100 +1022,167 @@ export default function Home() {
           {statusMsg.text}
         </div>
 
-        {/* 2つのメインタブ切り替え */}
-        <div className="flex border-b border-slate-300 gap-2">
+        {/* メインタブ切り替え */}
+        <div className="grid grid-cols-2 sm:flex border-b border-slate-300 gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={() => setActiveTab("calendar")}
-            className={`px-6 py-3 text-sm font-bold rounded-t-lg transition ${
+            className={`px-3 sm:px-6 py-3 text-xs sm:text-sm font-bold rounded-t-lg transition ${
               activeTab === "calendar"
                 ? "bg-white text-indigo-700 border-t-2 border-x border-indigo-600 -mb-px"
                 : "bg-slate-200/70 text-slate-600 hover:bg-slate-200"
             }`}
           >
-            📅 1. カレンダー（課題・テスト・オンデマンド・授業回数）
+            📅 カレンダー
           </button>
           <button
             type="button"
             onClick={() => setActiveTab("timetable")}
-            className={`px-6 py-3 text-sm font-bold rounded-t-lg transition ${
+            className={`px-3 sm:px-6 py-3 text-xs sm:text-sm font-bold rounded-t-lg transition ${
               activeTab === "timetable"
                 ? "bg-white text-indigo-700 border-t-2 border-x border-indigo-600 -mb-px"
                 : "bg-slate-200/70 text-slate-600 hover:bg-slate-200"
             }`}
           >
-            🏫 2. 時間割（科目名・単位数・評価基準）
+            🏫 時間割
           </button>
         </div>
 
         {/* タブ1：カレンダー */}
         {activeTab === "calendar" && (
-          <section className="bg-white p-5 rounded-b-xl rounded-tr-xl shadow-sm border border-slate-200 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="inline-flex rounded-lg bg-slate-100 p-1">
+          <section className="bg-white p-3.5 sm:p-5 rounded-b-xl sm:rounded-tr-xl shadow-sm border border-slate-200 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3">
+              <div className="inline-flex rounded-lg bg-slate-100 p-1 self-start">
                 {(["前期", "後期"] as Semester[]).map((sem) => (
                   <button
                     key={sem}
                     type="button"
                     onClick={() => handleSemesterChange(sem)}
-                    className={`px-4 py-1.5 text-sm font-bold rounded-md transition ${
+                    className={`px-4 py-1.5 text-xs sm:text-sm font-bold rounded-md transition ${
                       semester === sem
                         ? "bg-indigo-600 text-white shadow-sm"
                         : "text-slate-600 hover:text-slate-900"
                     }`}
                   >
-                    {sem}カレンダー
+                    {sem}
                   </button>
                 ))}
               </div>
 
-              <div className="flex items-center gap-3">
+              <div className="flex items-center justify-between sm:justify-center gap-3">
                 <button
                   type="button"
                   onClick={handlePrevMonth}
-                  className="px-3 py-1 border border-slate-300 rounded hover:bg-slate-100 text-sm"
+                  className="px-3 py-1.5 border border-slate-300 rounded-lg hover:bg-slate-100 text-xs sm:text-sm font-medium"
                 >
                   ◀ 前月
                 </button>
-                <span className="font-bold text-base">
-                  {currentYear}年 {currentMonth}月（{semester}）
+                <span className="font-bold text-sm sm:text-base">
+                  {currentYear}年 {currentMonth}月
                 </span>
                 <button
                   type="button"
                   onClick={handleNextMonth}
-                  className="px-3 py-1 border border-slate-300 rounded hover:bg-slate-100 text-sm"
+                  className="px-3 py-1.5 border border-slate-300 rounded-lg hover:bg-slate-100 text-xs sm:text-sm font-medium"
                 >
                   次月 ▶
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-900 font-bold">
-                  第N回（授業回）
-                </span>
-                <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-700 font-bold">
-                  休（クリックで切替）
-                </span>
-                <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border-l-2 border-amber-500">
-                  課題期限
-                </span>
-                <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-900 border-l-2 border-rose-500">
-                  テスト日程
-                </span>
-                <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-900 border-l-2 border-sky-500">
-                  オンデマンド
-                </span>
-                <button
-                  type="button"
-                  onClick={() => openCreateEventModal()}
-                  className="ml-1 bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-3 py-1.5 rounded-lg transition"
-                >
-                  ＋ 予定を手動追加
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => openCreateEventModal()}
+                className="w-full sm:w-auto bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-3.5 py-2 rounded-lg transition"
+              >
+                ＋ 予定を手動追加
+              </button>
             </div>
 
-            <div className="overflow-x-auto">
+            {/* 凡例 */}
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-[11px]">
+              <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-900 font-bold">
+                第N回
+              </span>
+              <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-700 font-bold">
+                休講
+              </span>
+              <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border-l-2 border-amber-500">
+                課題期限
+              </span>
+              <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-900 border-l-2 border-rose-500">
+                テスト日程
+              </span>
+              <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-900 border-l-2 border-sky-500">
+                オンデマンド
+              </span>
+            </div>
+
+            {/* スマホ用リスト表示（md未満） */}
+            <div className="md:hidden space-y-2">
+              {monthDaysList.map(
+                ({ dayNum, dateStr, dayIdx, dayLabel, dayEvents, holidayInfo, sessionInfo }) => (
+                  <div
+                    key={dateStr}
+                    onClick={() => setSelectedDateStr(dateStr)}
+                    className={`p-3 rounded-xl border transition active:scale-[0.99] cursor-pointer ${
+                      holidayInfo
+                        ? "bg-slate-100/90 border-slate-200"
+                        : dayEvents.length > 0
+                        ? "bg-indigo-50/40 border-indigo-200"
+                        : "bg-white border-slate-200"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span
+                          className={`font-bold text-sm ${
+                            dayIdx === 0
+                              ? "text-rose-600"
+                              : dayIdx === 6
+                              ? "text-blue-600"
+                              : "text-slate-800"
+                          }`}
+                        >
+                          {currentMonth}/{dayNum}（{dayLabel}）
+                        </span>
+                        {holidayInfo && (
+                          <span className="bg-slate-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
+                            休: {holidayInfo.name}
+                          </span>
+                        )}
+                        {!holidayInfo && sessionInfo && (
+                          <span className="bg-indigo-100 text-indigo-800 text-[10px] font-bold px-2 py-0.5 rounded-full">
+                            {sessionInfo.dayOfWeek}曜 第{sessionInfo.sessionNumber}回
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[11px] text-slate-400">詳細 ＞</span>
+                    </div>
+
+                    {dayEvents.length > 0 && (
+                      <div className="mt-2 space-y-1.5">
+                        {dayEvents.map((ev) => (
+                          <div
+                            key={ev.id}
+                            className={`px-2.5 py-1.5 rounded text-xs ${getCategoryBadgeStyle(
+                              ev.category
+                            )}`}
+                          >
+                            <span className="font-bold mr-1">[{ev.category}]</span>
+                            <span>
+                              {ev.courseName}: {ev.title}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )
+              )}
+            </div>
+
+            {/* タブレット・PC用テーブル表示（md以上） */}
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full border-collapse table-fixed min-w-[640px]">
                 <thead>
                   <tr className="bg-slate-100 text-xs text-slate-600">
@@ -1176,14 +1226,6 @@ export default function Home() {
                               : undefined;
                             const isWeekday = dayIdx >= 1 && dayIdx <= 5;
 
-                            const scheduledCoursesOnDay = sessionInfo
-                              ? courses.filter(
-                                  (c) =>
-                                    c.semester === sessionInfo.semester &&
-                                    c.day === sessionInfo.dayOfWeek
-                                )
-                              : [];
-
                             return (
                               <td
                                 key={dayIdx}
@@ -1212,16 +1254,7 @@ export default function Home() {
                                           </span>
                                         )}
                                         {!holidayInfo && sessionInfo && (
-                                          <span
-                                            title={
-                                              scheduledCoursesOnDay.length > 0
-                                                ? `対象科目: ${scheduledCoursesOnDay
-                                                    .map((c) => c.courseName)
-                                                    .join(", ")}`
-                                                : `${sessionInfo.dayOfWeek}曜第${sessionInfo.sessionNumber}回`
-                                            }
-                                            className="bg-indigo-100 text-indigo-800 text-[10px] font-bold px-1.5 py-0.2 rounded"
-                                          >
+                                          <span className="bg-indigo-100 text-indigo-800 text-[10px] font-bold px-1.5 py-0.2 rounded">
                                             {sessionInfo.dayOfWeek}第
                                             {sessionInfo.sessionNumber}回
                                           </span>
@@ -1236,11 +1269,6 @@ export default function Home() {
                                               e.stopPropagation();
                                               handleToggleHoliday(dateStr);
                                             }}
-                                            title={
-                                              holidayInfo
-                                                ? "授業実施日に戻す"
-                                                : "この日を休講・休日にする"
-                                            }
                                             className={`opacity-0 group-hover:opacity-100 text-[10px] font-bold px-1 rounded transition ${
                                               holidayInfo
                                                 ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"
@@ -1256,7 +1284,6 @@ export default function Home() {
                                             e.stopPropagation();
                                             openCreateEventModal(dateStr);
                                           }}
-                                          title={`${dateStr} に予定を追加`}
                                           className="opacity-0 group-hover:opacity-100 text-[11px] text-indigo-600 hover:bg-indigo-50 px-1 rounded transition"
                                         >
                                           ＋
@@ -1276,7 +1303,6 @@ export default function Home() {
                                           className={`w-full text-left p-1 rounded text-[11px] leading-tight transition cursor-pointer ${getCategoryBadgeStyle(
                                             ev.category
                                           )}`}
-                                          title="クリックして編集・Googleカレンダー登録"
                                         >
                                           <div className="font-bold">
                                             [{ev.category}]
@@ -1303,15 +1329,15 @@ export default function Home() {
 
         {/* タブ2：時間割 */}
         {activeTab === "timetable" && (
-          <section className="bg-white p-5 rounded-b-xl rounded-tr-xl shadow-sm border border-slate-200 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="inline-flex rounded-lg bg-slate-100 p-1">
+          <section className="bg-white p-3.5 sm:p-5 rounded-b-xl sm:rounded-tr-xl shadow-sm border border-slate-200 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="inline-flex rounded-lg bg-slate-100 p-1 self-start">
                 {(["前期", "後期"] as Semester[]).map((sem) => (
                   <button
                     key={sem}
                     type="button"
                     onClick={() => setSemester(sem)}
-                    className={`px-4 py-1.5 text-sm font-bold rounded-md transition ${
+                    className={`px-4 py-1.5 text-xs sm:text-sm font-bold rounded-md transition ${
                       semester === sem
                         ? "bg-indigo-600 text-white shadow-sm"
                         : "text-slate-600 hover:text-slate-900"
@@ -1321,10 +1347,10 @@ export default function Home() {
                   </button>
                 ))}
               </div>
-              <div className="flex items-center gap-4">
-                <div className="text-sm font-semibold text-slate-600">
-                  登録合計単位数：
-                  <span className="text-indigo-700 text-lg font-bold ml-1">
+              <div className="flex items-center justify-between sm:justify-end gap-3">
+                <div className="text-xs sm:text-sm font-semibold text-slate-600">
+                  合計単位：
+                  <span className="text-indigo-700 text-base sm:text-lg font-bold ml-1">
                     {courses
                       .filter((c) => c.semester === semester)
                       .reduce((sum, c) => sum + c.credits, 0)}
@@ -1336,12 +1362,99 @@ export default function Home() {
                   onClick={() => openCreateCourseModal("月", 1)}
                   className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-3.5 py-2 rounded-lg transition shadow-sm"
                 >
-                  ＋ 科目を手動追加
+                  ＋ 科目を追加
                 </button>
               </div>
             </div>
 
-            <div className="overflow-x-auto">
+            {/* スマホ用リスト表示（md未満） */}
+            <div className="md:hidden space-y-4">
+              {DAYS.map((day) => {
+                const dayCourses = courses
+                  .filter((c) => c.semester === semester && c.day === day)
+                  .sort((a, b) => a.period - b.period);
+
+                return (
+                  <div
+                    key={day}
+                    className="border border-slate-200 rounded-xl overflow-hidden"
+                  >
+                    <div className="bg-slate-100 px-3.5 py-2 flex items-center justify-between">
+                      <span className="font-bold text-sm text-slate-700">
+                        {day}曜日
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openCreateCourseModal(day, 1)}
+                        className="text-xs font-bold text-indigo-600 hover:underline"
+                      >
+                        ＋ 追加
+                      </button>
+                    </div>
+                    <div className="p-2.5 space-y-2">
+                      {dayCourses.length > 0 ? (
+                        dayCourses.map((course) => (
+                          <div
+                            key={course.id}
+                            className="bg-indigo-50/80 border-l-4 border-indigo-600 p-3 rounded-lg space-y-2"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <div className="text-[11px] font-bold text-indigo-700">
+                                  {course.period}限
+                                </div>
+                                <div className="font-bold text-indigo-950 text-sm">
+                                  {course.courseName}
+                                </div>
+                              </div>
+                              <span className="shrink-0 bg-indigo-600 text-white text-[10px] font-bold px-2 py-0.5 rounded">
+                                {course.credits}単位
+                              </span>
+                            </div>
+                            <div className="text-xs text-slate-600">
+                              評価基準：{course.gradingCriteria}
+                            </div>
+                            <div className="flex items-center justify-between gap-2 pt-1 border-t border-indigo-200/60">
+                              <a
+                                href={buildGoogleCalendarCourseUrl(course)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-[11px] font-bold px-2.5 py-1 rounded bg-blue-600 text-white"
+                              >
+                                Gカレンダー
+                              </a>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditCourseModal(course)}
+                                  className="text-xs font-semibold px-3 py-1 rounded bg-white text-indigo-700 border border-indigo-200"
+                                >
+                                  編集
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteCourse(course)}
+                                  className="text-xs font-semibold px-3 py-1 rounded bg-white text-rose-600 border border-rose-200"
+                                >
+                                  削除
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        ))
+                      ) : (
+                        <p className="text-xs text-slate-400 py-2 text-center">
+                          登録科目なし
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* タブレット・PC用テーブル表示（md以上） */}
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full border-collapse text-sm min-w-[680px]">
                 <thead>
                   <tr className="bg-slate-100 text-slate-600">
@@ -1397,7 +1510,6 @@ export default function Home() {
                                     href={buildGoogleCalendarCourseUrl(course)}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    title="Googleカレンダーに毎週の授業予定として登録"
                                     className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-600 text-white hover:bg-blue-700 transition"
                                   >
                                     Gカレンダー
@@ -1468,47 +1580,42 @@ export default function Home() {
 
         return (
           <div
-            className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50"
+            className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-3 sm:p-4 z-50"
             onClick={() => setSelectedDateStr(null)}
           >
             <div
-              className="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-6 space-y-5 max-h-[85vh] overflow-y-auto"
+              className="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-5 sm:p-6 space-y-4 max-h-[88vh] overflow-y-auto"
               onClick={(e) => e.stopPropagation()}
             >
-              {/* ヘッダー */}
               <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="text-xl font-bold text-slate-800">
-                      {selectedDateStr}（{dayLabel}）
-                    </h3>
-                    {selectedHoliday ? (
-                      <span className="bg-slate-600 text-white text-xs font-bold px-2.5 py-0.5 rounded-full">
-                        休講・休日: {selectedHoliday.name}
-                      </span>
-                    ) : selectedSession ? (
-                      <span className="bg-indigo-100 text-indigo-800 text-xs font-bold px-2.5 py-0.5 rounded-full">
-                        {selectedSession.semester}・{selectedSession.dayOfWeek}曜 第
-                        {selectedSession.sessionNumber}回
-                      </span>
-                    ) : (
-                      <span className="bg-slate-100 text-slate-600 text-xs font-bold px-2.5 py-0.5 rounded-full">
-                        授業期間外 / 休日
-                      </span>
-                    )}
-                  </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-lg sm:text-xl font-bold text-slate-800">
+                    {selectedDateStr}（{dayLabel}）
+                  </h3>
+                  {selectedHoliday ? (
+                    <span className="bg-slate-600 text-white text-xs font-bold px-2.5 py-0.5 rounded-full">
+                      休講・休日: {selectedHoliday.name}
+                    </span>
+                  ) : selectedSession ? (
+                    <span className="bg-indigo-100 text-indigo-800 text-xs font-bold px-2.5 py-0.5 rounded-full">
+                      {selectedSession.semester}・{selectedSession.dayOfWeek}曜 第
+                      {selectedSession.sessionNumber}回
+                    </span>
+                  ) : (
+                    <span className="bg-slate-100 text-slate-600 text-xs font-bold px-2.5 py-0.5 rounded-full">
+                      授業期間外 / 休日
+                    </span>
+                  )}
                 </div>
                 <button
                   type="button"
                   onClick={() => setSelectedDateStr(null)}
                   className="text-slate-400 hover:text-slate-700 text-lg font-bold px-2 py-0.5 rounded-lg hover:bg-slate-100"
-                  aria-label="閉じる"
                 >
                   ✕
                 </button>
               </div>
 
-              {/* アクションバー */}
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -1517,7 +1624,7 @@ export default function Home() {
                     setSelectedDateStr(null);
                     openCreateEventModal(target);
                   }}
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-3.5 py-2 rounded-lg transition shadow-sm"
+                  className="flex-1 sm:flex-none bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-3.5 py-2.5 sm:py-2 rounded-lg transition shadow-sm"
                 >
                   ＋ この日に予定を追加
                 </button>
@@ -1525,18 +1632,17 @@ export default function Home() {
                   <button
                     type="button"
                     onClick={() => handleToggleHoliday(selectedDateStr)}
-                    className={`text-xs font-bold px-3.5 py-2 rounded-lg border transition ${
+                    className={`flex-1 sm:flex-none text-xs font-bold px-3.5 py-2.5 sm:py-2 rounded-lg border transition ${
                       selectedHoliday
                         ? "bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100"
                         : "bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200"
                     }`}
                   >
-                    {selectedHoliday ? "授業実施日に戻す" : "この日を休講・休日にする"}
+                    {selectedHoliday ? "授業実施日に戻す" : "休講・休日にする"}
                   </button>
                 )}
               </div>
 
-              {/* その日の予定（課題・テスト・オンデマンド） */}
               <div className="space-y-2">
                 <h4 className="text-sm font-bold text-slate-700">
                   📌 この日の予定（{selectedEvents.length}件）
@@ -1564,7 +1670,7 @@ export default function Home() {
                             setSelectedDateStr(null);
                             openEditEventModal(ev);
                           }}
-                          className="shrink-0 bg-white/90 hover:bg-white text-slate-700 border border-slate-300 text-xs font-bold px-2.5 py-1 rounded-md transition"
+                          className="shrink-0 bg-white/90 hover:bg-white text-slate-700 border border-slate-300 text-xs font-bold px-2.5 py-1.5 rounded-md transition"
                         >
                           編集
                         </button>
@@ -1573,12 +1679,11 @@ export default function Home() {
                   </div>
                 ) : (
                   <p className="text-xs text-slate-400 bg-slate-50 border border-dashed border-slate-200 rounded-lg p-3">
-                    この日に登録されている課題・テスト・オンデマンド予定はありません。
+                    この日に登録されている予定はありません。
                   </p>
                 )}
               </div>
 
-              {/* その日の時間割科目 */}
               {!selectedHoliday && selectedSession && (
                 <div className="space-y-2">
                   <h4 className="text-sm font-bold text-slate-700">
@@ -1608,7 +1713,7 @@ export default function Home() {
                     </div>
                   ) : (
                     <p className="text-xs text-slate-400 bg-slate-50 border border-dashed border-slate-200 rounded-lg p-3">
-                      {selectedSession.dayOfWeek}曜に登録されている時間割科目はありません。
+                      {selectedSession.dayOfWeek}曜に登録されている科目はありません。
                     </p>
                   )}
                 </div>
@@ -1620,18 +1725,18 @@ export default function Home() {
 
       {/* 科目 編集・新規追加モーダル */}
       {editingCourse && (
-        <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6 space-y-4">
-            <h3 className="text-lg font-bold text-slate-800">
+        <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-3 sm:p-4 z-50">
+          <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <h3 className="text-base sm:text-lg font-bold text-slate-800">
               {isCourseSchedulePrompt
                 ? "⏰ 曜日・時限を入力してください"
                 : isNewCourse
                 ? "🏫 科目の新規追加"
-                : "✏️ 科目の手動編集（曜日・時限変更可）"}
+                : "✏️ 科目の手動編集"}
             </h3>
             {isCourseSchedulePrompt && (
               <div className="bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-lg p-2.5">
-                読み込んだ文章に「何曜何限」の情報が含まれていませんでした。下の曜日・時限を選択して保存すると、時間割と授業計画の試験・オンデマンド日程がカレンダーに反映されます。
+                読み込んだ文章に「何曜何限」が含まれていませんでした。曜日・時限を選んで保存すると、試験・オンデマンド日程もカレンダーに反映されます。
               </div>
             )}
             <form onSubmit={handleSaveCourse} className="space-y-3 text-sm">
@@ -1713,7 +1818,6 @@ export default function Home() {
                         courseName: e.target.value,
                       })
                     }
-                    placeholder="例：ソフトウェアクリエイション2"
                     className="w-full border border-slate-300 rounded-lg p-2"
                   />
                 </div>
@@ -1750,7 +1854,6 @@ export default function Home() {
                       gradingCriteria: e.target.value,
                     })
                   }
-                  placeholder="例：レポート80%、成果発表会20%"
                   className="w-full border border-slate-300 rounded-lg p-2"
                 />
               </div>
@@ -1781,11 +1884,11 @@ export default function Home() {
 
       {/* カレンダー予定 編集・新規追加モーダル */}
       {editingEvent && (
-        <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-slate-800">
-                {isNewEvent ? "📅 予定の新規追加" : "✏️ 予定の手動編集・削除"}
+        <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-3 sm:p-4 z-50">
+          <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base sm:text-lg font-bold text-slate-800">
+                {isNewEvent ? "📅 予定の新規追加" : "✏️ 予定の編集・削除"}
               </h3>
               {!isNewEvent && (
                 <a
@@ -1870,7 +1973,6 @@ export default function Home() {
                         courseName: e.target.value,
                       })
                     }
-                    placeholder="例：データベース論"
                     className="w-full border border-slate-300 rounded-lg p-2"
                   />
                 </div>
@@ -1887,7 +1989,6 @@ export default function Home() {
                   onChange={(e) =>
                     setEditingEvent({ ...editingEvent, title: e.target.value })
                   }
-                  placeholder="例：第3回レポート提出期限"
                   className="w-full border border-slate-300 rounded-lg p-2"
                 />
               </div>
@@ -1899,7 +2000,7 @@ export default function Home() {
                     onClick={() => handleDeleteEvent(editingEvent)}
                     className="px-3 py-2 rounded-lg bg-rose-50 text-rose-600 border border-rose-200 hover:bg-rose-100 font-semibold"
                   >
-                    この予定を削除
+                    削除
                   </button>
                 ) : (
                   <div />
