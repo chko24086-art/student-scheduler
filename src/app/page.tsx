@@ -176,6 +176,17 @@ function calculateClassSessions(
   return sessions;
 }
 
+/**
+ * 元テキストに「曜日（月〜金）」と「時限（1〜5限）」の両方が含まれているか判定する
+ */
+function hasExplicitDayAndPeriod(text: string): boolean {
+  const hasDay = /([月火水木金]曜(日)?|[月火水木金][・\s]*[1-5１-５](限|時限)|[月火水木金]曜日?)/.test(
+    text
+  );
+  const hasPeriod = /([1-5１-５]\s*(限|時限)|第\s*[1-5１-５]\s*時限)/.test(text);
+  return hasDay && hasPeriod;
+}
+
 export default function Home() {
   const [rawText, setRawText] = useState("");
   const [activeTab, setActiveTab] = useState<"calendar" | "timetable">("calendar");
@@ -202,6 +213,7 @@ export default function Home() {
   // 科目編集・新規追加モーダル用 state
   const [editingCourse, setEditingCourse] = useState<TimetableCourse | null>(null);
   const [isNewCourse, setIsNewCourse] = useState(false);
+  const [isCourseSchedulePrompt, setIsCourseSchedulePrompt] = useState(false);
 
   // カレンダー予定編集・新規追加モーダル用 state
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
@@ -425,6 +437,7 @@ export default function Home() {
 
   const openCreateCourseModal = (day: DayOfWeek = "月", period: number = 1) => {
     setIsNewCourse(true);
+    setIsCourseSchedulePrompt(false);
     setEditingCourse({
       id: `course-${Date.now()}`,
       semester,
@@ -438,6 +451,7 @@ export default function Home() {
 
   const openEditCourseModal = (course: TimetableCourse) => {
     setIsNewCourse(false);
+    setIsCourseSchedulePrompt(false);
     setEditingCourse({ ...course });
   };
 
@@ -472,6 +486,7 @@ export default function Home() {
       text: `✅ 科目「${normalized.courseName}」（${normalized.semester}・${normalized.day}曜${normalized.period}限）を保存しました！`,
     });
     setEditingCourse(null);
+    setIsCourseSchedulePrompt(false);
   };
 
   // --- カレンダー予定削除・編集ハンドラ ---
@@ -532,6 +547,9 @@ export default function Home() {
   const handleAnalyzeText = async () => {
     if (!rawText.trim() || isAnalyzing) return;
 
+    const submittedText = rawText;
+    const scheduleIncluded = hasExplicitDayAndPeriod(submittedText);
+
     setIsAnalyzing(true);
     setStatusMsg({ type: "info", text: "🤖 AI が文章を解析・仕分け中です..." });
 
@@ -539,7 +557,7 @@ export default function Home() {
       const res = await fetch("/api/parse", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rawText }),
+        body: JSON.stringify({ rawText: submittedText }),
       });
 
       const data = await res.json();
@@ -552,29 +570,54 @@ export default function Home() {
       if (parsed.calendarEvents.length > 0) {
         setEvents((prev) => [...prev, ...parsed.calendarEvents]);
       }
-      if (parsed.timetableCourses.length > 0) {
-        setCourses((prev) => {
-          const updated = [...prev];
-          for (const newCourse of parsed.timetableCourses) {
-            const idx = updated.findIndex(
-              (c) =>
-                c.semester === newCourse.semester &&
-                c.day === newCourse.day &&
-                c.period === newCourse.period
-            );
-            if (idx >= 0) updated[idx] = newCourse;
-            else updated.push(newCourse);
-          }
-          return updated;
-        });
-      }
 
       const engineNote =
         parsed.source === "fallback" ? "（高速ローカル解析モード）" : "";
-      setStatusMsg({
-        type: "success",
-        text: `✨ AI仕分け完了${engineNote}：カレンダー日程 ${parsed.calendarEvents.length}件、時間割科目 ${parsed.timetableCourses.length}件 を保存しました！`,
-      });
+
+      if (parsed.timetableCourses.length > 0) {
+        if (scheduleIncluded) {
+          // 元テキストに「何曜何限」が含まれている場合はモーダルを出さず即座に時間割へ反映
+          setCourses((prev) => {
+            const updated = [...prev];
+            for (const newCourse of parsed.timetableCourses) {
+              const idx = updated.findIndex(
+                (c) =>
+                  c.semester === newCourse.semester &&
+                  c.day === newCourse.day &&
+                  c.period === newCourse.period
+              );
+              if (idx >= 0) updated[idx] = newCourse;
+              else updated.push(newCourse);
+            }
+            return updated;
+          });
+
+          setStatusMsg({
+            type: "success",
+            text: `✨ AI仕分け完了${engineNote}：カレンダー日程 ${parsed.calendarEvents.length}件、時間割科目 ${parsed.timetableCourses.length}件 を即座に反映しました！`,
+          });
+        } else {
+          // 「何曜何限」が含まれていない場合は、最初の1科目を編集モーダルで開いて入力を促す
+          const [firstCourse, ...restCourses] = parsed.timetableCourses;
+          if (restCourses.length > 0) {
+            setCourses((prev) => [...prev, ...restCourses]);
+          }
+          setIsNewCourse(true);
+          setIsCourseSchedulePrompt(true);
+          setEditingCourse({ ...firstCourse });
+
+          setStatusMsg({
+            type: "info",
+            text: `⚠️ 曜日・時限の情報が見つからなかったため、入力画面を表示しました。曜日と時限を選択して保存してください（カレンダー日程 ${parsed.calendarEvents.length}件は保存済み）。`,
+          });
+        }
+      } else {
+        setStatusMsg({
+          type: "success",
+          text: `✨ AI仕分け完了${engineNote}：カレンダー日程 ${parsed.calendarEvents.length}件、時間割科目 0件 を保存しました！`,
+        });
+      }
+
       setRawText("");
     } catch (err) {
       setStatusMsg({
@@ -1361,8 +1404,17 @@ export default function Home() {
         <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6 space-y-4">
             <h3 className="text-lg font-bold text-slate-800">
-              {isNewCourse ? "🏫 科目の新規追加" : "✏️ 科目の手動編集（曜日・時限変更可）"}
+              {isCourseSchedulePrompt
+                ? "⏰ 曜日・時限を入力してください"
+                : isNewCourse
+                ? "🏫 科目の新規追加"
+                : "✏️ 科目の手動編集（曜日・時限変更可）"}
             </h3>
+            {isCourseSchedulePrompt && (
+              <div className="bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-lg p-2.5">
+                読み込んだ文章に「何曜何限」の情報が含まれていませんでした。下の曜日・時限を選択して保存すると時間割に反映されます。
+              </div>
+            )}
             <form onSubmit={handleSaveCourse} className="space-y-3 text-sm">
               <div className="grid grid-cols-3 gap-2">
                 <div>
@@ -1487,7 +1539,10 @@ export default function Home() {
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setEditingCourse(null)}
+                  onClick={() => {
+                    setEditingCourse(null);
+                    setIsCourseSchedulePrompt(false);
+                  }}
                   className="px-4 py-2 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-100"
                 >
                   キャンセル
