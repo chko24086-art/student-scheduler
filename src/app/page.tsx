@@ -17,13 +17,19 @@ import {
   generateICSContent,
 } from "@/lib/googleCalendar";
 
+// 授業回数（何曜・第何回）に動的に紐づけ可能な拡張イベント型
+type LinkedCalendarEvent = CalendarEvent & {
+  sessionDay?: DayOfWeek;
+  sessionNumber?: number;
+};
+
 const STORAGE_KEYS = {
   EVENTS: "ai_scheduler_events_v1",
   COURSES: "ai_scheduler_courses_v1",
   ACADEMIC: "ai_scheduler_academic_v1",
 };
 
-const SAMPLE_EVENTS: CalendarEvent[] = [
+const SAMPLE_EVENTS: LinkedCalendarEvent[] = [
   {
     id: "e1",
     date: "2026-06-15",
@@ -55,6 +61,8 @@ const SAMPLE_EVENTS: CalendarEvent[] = [
     category: "オンデマンド日程",
     courseName: "データベース論",
     title: "第9回 オンデマンド講義配信",
+    sessionDay: "水",
+    sessionNumber: 9,
   },
   {
     id: "e5",
@@ -180,13 +188,17 @@ function hasExplicitDayAndPeriod(text: string): boolean {
   return hasDay && hasPeriod;
 }
 
+/**
+ * シラバスの授業計画から「試験・テスト・小テスト・オンデマンド」を抽出し、
+ * 日付固定ではなく「学期・曜日・第何回の授業か」に紐づけて生成する
+ */
 function extractSessionEventsFromSyllabusText(
   rawText: string,
   course: TimetableCourse,
   sessions: ClassSessionMapping[]
-): CalendarEvent[] {
+): LinkedCalendarEvent[] {
   const lines = rawText.split(/\r?\n/);
-  const result: CalendarEvent[] = [];
+  const result: LinkedCalendarEvent[] = [];
   let currentSessionNum: number | null = null;
 
   for (const line of lines) {
@@ -206,32 +218,54 @@ function extractSessionEventsFromSyllabusText(
         s.dayOfWeek === course.day &&
         s.sessionNumber === currentSessionNum
     );
-    if (!targetSession) continue;
+    const fallbackDate = targetSession ? targetSession.date : "2026-12-01";
 
-    if (/(筆記試験|期末試験|中間試験|授業内試験|確認テスト|小テスト|テスト|試験)/.test(trimmed)) {
+    if (
+      /(筆記試験|期末試験|中間試験|授業内試験|確認テスト|小テスト|テスト|試験)/.test(
+        trimmed
+      )
+    ) {
       const title = `第${currentSessionNum}回 試験・テスト`;
-      if (!result.some((e) => e.date === targetSession.date && e.category === "テスト日程")) {
+      if (
+        !result.some(
+          (e) =>
+            e.sessionDay === course.day &&
+            e.sessionNumber === currentSessionNum &&
+            e.category === "テスト日程"
+        )
+      ) {
         result.push({
           id: `evt-auto-test-${Date.now()}-${currentSessionNum}`,
-          date: targetSession.date,
+          date: fallbackDate,
           semester: course.semester,
           category: "テスト日程",
           courseName: course.courseName,
           title,
+          sessionDay: course.day,
+          sessionNumber: currentSessionNum,
         });
       }
     }
 
     if (/オンデマンド型授業|オンデマンド/.test(trimmed)) {
       const title = `第${currentSessionNum}回 オンデマンド授業`;
-      if (!result.some((e) => e.date === targetSession.date && e.category === "オンデマンド日程")) {
+      if (
+        !result.some(
+          (e) =>
+            e.sessionDay === course.day &&
+            e.sessionNumber === currentSessionNum &&
+            e.category === "オンデマンド日程"
+        )
+      ) {
         result.push({
           id: `evt-auto-od-${Date.now()}-${currentSessionNum}`,
-          date: targetSession.date,
+          date: fallbackDate,
           semester: course.semester,
           category: "オンデマンド日程",
           courseName: course.courseName,
           title,
+          sessionDay: course.day,
+          sessionNumber: currentSessionNum,
         });
       }
     }
@@ -247,7 +281,7 @@ export default function Home() {
   const [currentYear, setCurrentYear] = useState(2026);
   const [currentMonth, setCurrentMonth] = useState(12);
 
-  const [events, setEvents] = useState<CalendarEvent[]>(SAMPLE_EVENTS);
+  const [events, setEvents] = useState<LinkedCalendarEvent[]>(SAMPLE_EVENTS);
   const [courses, setCourses] = useState<TimetableCourse[]>(SAMPLE_COURSES);
   const [academicData, setAcademicData] =
     useState<AcademicCalendarResult>(DEFAULT_ACADEMIC);
@@ -265,7 +299,7 @@ export default function Home() {
     text: string;
   }>({
     type: "info",
-    text: "日付をタップすると予定・授業の詳細を拡大表示できます。スマホでもタブレットでもそのまま使えます。",
+    text: "授業回（例：月曜・第13回）に紐づいたテストやオンデマンド日程は、長期休みや休講を変更しても自動で正しい授業日にスライドします。",
   });
 
   // 科目編集・新規追加モーダル用 state
@@ -275,7 +309,7 @@ export default function Home() {
   const [pendingSyllabusText, setPendingSyllabusText] = useState<string>("");
 
   // カレンダー予定編集・新規追加モーダル用 state
-  const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
+  const [editingEvent, setEditingEvent] = useState<LinkedCalendarEvent | null>(null);
   const [isNewEvent, setIsNewEvent] = useState(false);
 
   // 日付詳細（拡大表示）モーダル用 state
@@ -310,10 +344,29 @@ export default function Home() {
     }
   }, []);
 
+  // 最新の学期期間＋休講設定から全授業回（第1回〜第15回）を自動計算
   const computedSessions = useMemo(
     () => calculateClassSessions(academicData.periods, academicData.holidays),
     [academicData.periods, academicData.holidays]
   );
+
+  // ★ 核心ロジック：「何曜・第何回」に紐づいた予定は、常に最新の computedSessions から日付を動的解決する
+  const resolvedEvents = useMemo<LinkedCalendarEvent[]>(() => {
+    return events.map((ev) => {
+      if (ev.sessionDay && ev.sessionNumber) {
+        const matched = computedSessions.find(
+          (s) =>
+            s.semester === ev.semester &&
+            s.dayOfWeek === ev.sessionDay &&
+            s.sessionNumber === ev.sessionNumber
+        );
+        if (matched) {
+          return { ...ev, date: matched.date };
+        }
+      }
+      return ev;
+    });
+  }, [events, computedSessions]);
 
   useEffect(() => {
     if (!isStorageLoaded) return;
@@ -365,7 +418,7 @@ export default function Home() {
       type: "success",
       text: `📅 ${targetSemester}の${
         field === "startDate" ? "開始日" : "終了日"
-      }を更新し、授業回数を再計算しました。`,
+      }を更新し、授業回数とテスト日程を自動スライドしました。`,
     });
   };
 
@@ -375,7 +428,7 @@ export default function Home() {
       if (isHoliday) {
         setStatusMsg({
           type: "info",
-          text: `✅ ${dateStr} を「授業実施日」に戻し、回数を再計算しました。`,
+          text: `✅ ${dateStr} を「授業実施日」に戻し、回数と紐づけ済み予定を再計算しました。`,
         });
         return {
           ...prev,
@@ -384,7 +437,7 @@ export default function Home() {
       } else {
         setStatusMsg({
           type: "info",
-          text: `🚫 ${dateStr} を「休講・休日」に設定し、以降の授業回数を再計算しました。`,
+          text: `🚫 ${dateStr} を「休講・休日」に設定し、紐づけ済み予定を次の授業日へ自動スライドしました。`,
         });
         return {
           ...prev,
@@ -433,7 +486,7 @@ export default function Home() {
 
     setStatusMsg({
       type: "success",
-      text: `🏖️ ${bulkHolidayStart} 〜 ${bulkHolidayEnd} の${newDates.length}日間を「${label}」として一括登録し、授業回数を再計算しました。`,
+      text: `🏖️ ${bulkHolidayStart} 〜 ${bulkHolidayEnd} を「${label}」に設定しました。授業回に紐づいたテスト・オンデマンドも休暇外へ自動スライド済みです！`,
     });
   };
 
@@ -460,7 +513,7 @@ export default function Home() {
 
     setStatusMsg({
       type: "info",
-      text: `🔄 ${bulkHolidayStart} 〜 ${bulkHolidayEnd} の休講設定を一括解除し、授業回数を再計算しました。`,
+      text: `🔄 ${bulkHolidayStart} 〜 ${bulkHolidayEnd} の休講設定を一括解除し、紐づけ済み予定を再計算しました。`,
     });
   };
 
@@ -498,7 +551,8 @@ export default function Home() {
   };
 
   const handleExportICS = () => {
-    const icsContent = generateICSContent(events, courses);
+    // エクスポート時も最新の動的解決済み日付（resolvedEvents）を使用
+    const icsContent = generateICSContent(resolvedEvents, courses);
     const blob = new Blob([icsContent], { type: "text/calendar;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -511,7 +565,7 @@ export default function Home() {
 
     setStatusMsg({
       type: "success",
-      text: "📆 Googleカレンダー取り込み用ファイル（.ics）をダウンロードしました！",
+      text: "📆 最新の授業日・テスト日程で .ics ファイルをダウンロードしました！",
     });
   };
 
@@ -613,7 +667,7 @@ export default function Home() {
 
     setStatusMsg({
       type: "success",
-      text: `✅ 科目「${normalized.courseName}」（${normalized.semester}・${normalized.day}曜${normalized.period}限）を保存しました！`,
+      text: `✅ 科目「${normalized.courseName}」（${normalized.semester}・${normalized.day}曜${normalized.period}限）を保存し、授業回にテスト・オンデマンドを紐づけました！`,
     });
     setEditingCourse(null);
     setIsCourseSchedulePrompt(false);
@@ -632,7 +686,7 @@ export default function Home() {
     });
   };
 
-  const openEditEventModal = (ev: CalendarEvent) => {
+  const openEditEventModal = (ev: LinkedCalendarEvent) => {
     setIsNewEvent(false);
     setEditingEvent({ ...ev });
   };
@@ -641,8 +695,20 @@ export default function Home() {
     e.preventDefault();
     if (!editingEvent || !editingEvent.title.trim()) return;
 
-    const normalized: CalendarEvent = {
+    let resolvedDate = editingEvent.date;
+    if (editingEvent.sessionDay && editingEvent.sessionNumber) {
+      const matched = computedSessions.find(
+        (s) =>
+          s.semester === editingEvent.semester &&
+          s.dayOfWeek === editingEvent.sessionDay &&
+          s.sessionNumber === editingEvent.sessionNumber
+      );
+      if (matched) resolvedDate = matched.date;
+    }
+
+    const normalized: LinkedCalendarEvent = {
       ...editingEvent,
+      date: resolvedDate,
       courseName: editingEvent.courseName.trim() || "未分類科目",
       title: editingEvent.title.trim(),
     };
@@ -657,12 +723,14 @@ export default function Home() {
 
     setStatusMsg({
       type: "success",
-      text: `✅ 予定「${normalized.title}」（${normalized.date}）を保存しました！`,
+      text: normalized.sessionDay && normalized.sessionNumber
+        ? `✅ 予定「${normalized.title}」を ${normalized.semester}・${normalized.sessionDay}曜第${normalized.sessionNumber}回（現在: ${normalized.date}）に紐づけて保存しました！`
+        : `✅ 予定「${normalized.title}」（${normalized.date}）を保存しました！`,
     });
     setEditingEvent(null);
   };
 
-  const handleDeleteEvent = (ev: CalendarEvent) => {
+  const handleDeleteEvent = (ev: LinkedCalendarEvent) => {
     if (!window.confirm(`予定「${ev.title}」（${ev.date}）を削除しますか？`)) return;
     setEvents((prev) => prev.filter((item) => item.id !== ev.id));
     setEditingEvent(null);
@@ -731,7 +799,7 @@ export default function Home() {
 
           setStatusMsg({
             type: "success",
-            text: `✨ AI仕分け完了${engineNote}：カレンダー日程 ${
+            text: `✨ AI仕分け完了${engineNote}：授業回に紐づけた日程を含む ${
               parsed.calendarEvents.length + autoEvents.length
             }件、時間割科目 ${parsed.timetableCourses.length}件 を反映しました！`,
           });
@@ -748,7 +816,7 @@ export default function Home() {
 
           setStatusMsg({
             type: "info",
-            text: `⚠️ 曜日・時限が見つからなかったため、入力画面を表示しました。保存すると試験・オンデマンド日程もカレンダーに反映されます。`,
+            text: `⚠️ 曜日・時限が見つからなかったため、入力画面を表示しました。保存すると試験・オンデマンド日程が各授業回に紐づいてカレンダーに反映されます。`,
           });
         }
       } else {
@@ -776,7 +844,7 @@ export default function Home() {
     ...Array.from({ length: daysInMonth }, (_, i) => i + 1),
   ];
 
-  // スマホ用：今月の日付リスト
+  // スマホ用：今月の日付リスト（動的解決済みの resolvedEvents を使用）
   const monthDaysList = Array.from({ length: daysInMonth }, (_, i) => {
     const dayNum = i + 1;
     const dateStr = `${currentYear}-${String(currentMonth).padStart(
@@ -786,7 +854,7 @@ export default function Home() {
     const dObj = new Date(`${dateStr}T00:00:00`);
     const dayIdx = dObj.getDay();
     const dayLabel = ["日", "月", "火", "水", "木", "金", "土"][dayIdx] ?? "";
-    const dayEvents = events.filter(
+    const dayEvents = resolvedEvents.filter(
       (e) => e.date === dateStr && e.semester === semester
     );
     const holidayInfo = academicData.holidays.find((h) => h.date === dateStr);
@@ -831,7 +899,7 @@ export default function Home() {
               </span>
             </div>
             <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-              シラバスAI仕分け ＋ かんたんカレンダー設定で授業回数・休講・課題を一元管理
+              授業回（何曜・第何回）に予定を自動紐づけ。長期休みを入れてもテスト日程が自動スライドします
             </p>
           </div>
 
@@ -860,7 +928,7 @@ export default function Home() {
           </div>
         </header>
 
-        {/* 上段（2カラム：左＝シラバス連絡テキスト / 右＝学期期間・長期休み設定） */}
+        {/* 上段（2カラム） */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           <section className="lg:col-span-2 bg-white p-4 sm:p-5 rounded-xl shadow-sm border border-slate-200 flex flex-col justify-between">
             <div>
@@ -906,7 +974,7 @@ export default function Home() {
                 <span>⚙️</span> 学期期間・長期休み設定
               </h2>
               <p className="text-xs text-slate-600 leading-relaxed mb-3">
-                開始日・終了日で第1回〜第15回を自動計算します。休講日は一括追加か日付タップで設定できます。
+                期間や長期休みを変更すると、各授業回に紐づいたテスト・オンデマンド日程も自動でスライドします。
               </p>
 
               <div className="space-y-2.5 text-xs">
@@ -1115,12 +1183,23 @@ export default function Home() {
               <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-900 border-l-2 border-sky-500">
                 オンデマンド
               </span>
+              <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                🔗 = 授業回に自動追従
+              </span>
             </div>
 
             {/* スマホ用リスト表示（md未満） */}
             <div className="md:hidden space-y-2">
               {monthDaysList.map(
-                ({ dayNum, dateStr, dayIdx, dayLabel, dayEvents, holidayInfo, sessionInfo }) => (
+                ({
+                  dayNum,
+                  dateStr,
+                  dayIdx,
+                  dayLabel,
+                  dayEvents,
+                  holidayInfo,
+                  sessionInfo,
+                }) => (
                   <div
                     key={dateStr}
                     onClick={() => setSelectedDateStr(dateStr)}
@@ -1168,7 +1247,10 @@ export default function Home() {
                               ev.category
                             )}`}
                           >
-                            <span className="font-bold mr-1">[{ev.category}]</span>
+                            <span className="font-bold mr-1">
+                              {ev.sessionDay && ev.sessionNumber ? "🔗" : ""}[
+                              {ev.category}]
+                            </span>
                             <span>
                               {ev.courseName}: {ev.title}
                             </span>
@@ -1213,7 +1295,7 @@ export default function Home() {
                                 )}-${String(dayNum).padStart(2, "0")}`
                               : "";
                             const dayEvents = dayNum
-                              ? events.filter(
+                              ? resolvedEvents.filter(
                                   (e) =>
                                     e.date === dateStr && e.semester === semester
                                 )
@@ -1303,8 +1385,16 @@ export default function Home() {
                                           className={`w-full text-left p-1 rounded text-[11px] leading-tight transition cursor-pointer ${getCategoryBadgeStyle(
                                             ev.category
                                           )}`}
+                                          title={
+                                            ev.sessionDay && ev.sessionNumber
+                                              ? `${ev.sessionDay}曜・第${ev.sessionNumber}回に紐づけ済み（休暇設定に自動追従）`
+                                              : "日付固定の予定"
+                                          }
                                         >
                                           <div className="font-bold">
+                                            {ev.sessionDay && ev.sessionNumber
+                                              ? "🔗"
+                                              : ""}
                                             [{ev.category}]
                                           </div>
                                           <div className="truncate">
@@ -1555,7 +1645,7 @@ export default function Home() {
 
       {/* 日付詳細（拡大表示）モーダル */}
       {selectedDateStr && (() => {
-        const selectedEvents = events.filter(
+        const selectedEvents = resolvedEvents.filter(
           (e) => e.date === selectedDateStr && e.semester === semester
         );
         const selectedHoliday = academicData.holidays.find(
@@ -1658,6 +1748,9 @@ export default function Home() {
                       >
                         <div className="space-y-0.5 min-w-0">
                           <div className="text-xs font-bold">
+                            {ev.sessionDay && ev.sessionNumber
+                              ? `🔗 ${ev.sessionDay}曜第${ev.sessionNumber}回・`
+                              : ""}
                             [{ev.category}] {ev.courseName}
                           </div>
                           <div className="text-sm font-semibold break-words">
@@ -1736,7 +1829,7 @@ export default function Home() {
             </h3>
             {isCourseSchedulePrompt && (
               <div className="bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-lg p-2.5">
-                読み込んだ文章に「何曜何限」が含まれていませんでした。曜日・時限を選んで保存すると、試験・オンデマンド日程もカレンダーに反映されます。
+                読み込んだ文章に「何曜何限」が含まれていませんでした。曜日・時限を選んで保存すると、試験・オンデマンド日程も各授業回に紐づいてカレンダーに反映されます。
               </div>
             )}
             <form onSubmit={handleSaveCourse} className="space-y-3 text-sm">
@@ -1903,19 +1996,81 @@ export default function Home() {
             </div>
 
             <form onSubmit={handleSaveEvent} className="space-y-3 text-sm">
+              {/* 紐づけモード切り替え */}
+              <div className="bg-indigo-50/70 border border-indigo-200 rounded-lg p-3 space-y-2">
+                <div className="text-xs font-bold text-indigo-900">
+                  🔗 日付の決め方（休暇変更時の自動追従）
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      授業曜日（任意）
+                    </label>
+                    <select
+                      value={editingEvent.sessionDay || ""}
+                      onChange={(e) =>
+                        setEditingEvent({
+                          ...editingEvent,
+                          sessionDay: (e.target.value || undefined) as
+                            | DayOfWeek
+                            | undefined,
+                        })
+                      }
+                      className="w-full border border-slate-300 rounded-lg p-1.5 bg-white"
+                    >
+                      <option value="">日付を固定</option>
+                      {DAYS.map((d) => (
+                        <option key={d} value={d}>
+                          {d}曜
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      第何回（任意）
+                    </label>
+                    <select
+                      value={editingEvent.sessionNumber || ""}
+                      onChange={(e) =>
+                        setEditingEvent({
+                          ...editingEvent,
+                          sessionNumber: e.target.value
+                            ? Number(e.target.value)
+                            : undefined,
+                        })
+                      }
+                      className="w-full border border-slate-300 rounded-lg p-1.5 bg-white"
+                    >
+                      <option value="">未指定</option>
+                      {Array.from({ length: 15 }, (_, i) => i + 1).map((n) => (
+                        <option key={n} value={n}>
+                          第{n}回
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-xs font-bold text-slate-600 mb-1">
-                    日付
+                    {editingEvent.sessionDay && editingEvent.sessionNumber
+                      ? "自動算出される日付"
+                      : "日付"}
                   </label>
                   <input
                     type="date"
                     required
+                    disabled={Boolean(
+                      editingEvent.sessionDay && editingEvent.sessionNumber
+                    )}
                     value={editingEvent.date}
                     onChange={(e) =>
                       setEditingEvent({ ...editingEvent, date: e.target.value })
                     }
-                    className="w-full border border-slate-300 rounded-lg p-2"
+                    className="w-full border border-slate-300 rounded-lg p-2 disabled:bg-slate-100 disabled:text-slate-500"
                   />
                 </div>
                 <div>
