@@ -270,12 +270,17 @@ export default function Home() {
   const [isStorageLoaded, setIsStorageLoaded] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
 
+  // 長期休み一括設定用 state
+  const [bulkHolidayStart, setBulkHolidayStart] = useState("2026-12-24");
+  const [bulkHolidayEnd, setBulkHolidayEnd] = useState("2027-01-06");
+  const [bulkHolidayName, setBulkHolidayName] = useState("冬休み");
+
   const [statusMsg, setStatusMsg] = useState<{
     type: "info" | "success" | "error";
     text: string;
   }>({
     type: "info",
-    text: "日付をクリックすると予定・授業の詳細を拡大表示できます。右上の「学期期間」で回数計算、「休」ボタンで休講を切り替えられます。",
+    text: "日付をクリックすると予定・授業の詳細を拡大表示できます。右上の「学期期間」で回数計算、「長期休み一括追加」や「休」ボタンで休講を切り替えられます。",
   });
 
   // 科目編集・新規追加モーダル用 state
@@ -406,6 +411,78 @@ export default function Home() {
           holidays: [...prev.holidays, { date: dateStr, name: "休講" }],
         };
       }
+    });
+  };
+
+  // 長期休み・連休を一括で休講にする
+  const handleAddBulkHolidays = () => {
+    if (!bulkHolidayStart || !bulkHolidayEnd) {
+      setStatusMsg({
+        type: "error",
+        text: "⚠️ 開始日と終了日の両方を指定してください。",
+      });
+      return;
+    }
+    const start = new Date(`${bulkHolidayStart}T00:00:00`);
+    const end = new Date(`${bulkHolidayEnd}T00:00:00`);
+    if (isNaN(start.getTime()) || isNaN(end.getTime()) || start > end) {
+      setStatusMsg({
+        type: "error",
+        text: "⚠️ 日付の範囲が正しくありません（開始日 ≦ 終了日にしてください）。",
+      });
+      return;
+    }
+
+    const label = bulkHolidayName.trim() || "長期休み";
+    const newDates: { date: string; name: string }[] = [];
+    const cursor = new Date(start);
+    while (cursor <= end) {
+      const y = cursor.getFullYear();
+      const m = String(cursor.getMonth() + 1).padStart(2, "0");
+      const d = String(cursor.getDate()).padStart(2, "0");
+      newDates.push({ date: `${y}-${m}-${d}`, name: label });
+      cursor.setDate(cursor.getDate() + 1);
+    }
+
+    setAcademicData((prev) => {
+      const existingMap = new Map(prev.holidays.map((h) => [h.date, h]));
+      for (const item of newDates) {
+        existingMap.set(item.date, item);
+      }
+      return { ...prev, holidays: Array.from(existingMap.values()) };
+    });
+
+    setStatusMsg({
+      type: "success",
+      text: `🏖️ ${bulkHolidayStart} 〜 ${bulkHolidayEnd} の${newDates.length}日間を「${label}」として一括登録し、授業回数を再計算しました。`,
+    });
+  };
+
+  // 指定期間の休講を一括解除する
+  const handleRemoveBulkHolidays = () => {
+    if (!bulkHolidayStart || !bulkHolidayEnd) return;
+    const start = new Date(`${bulkHolidayStart}T00:00:00`);
+    const end = new Date(`${bulkHolidayEnd}T00:00:00`);
+    if (isNaN(start.getTime()) || isNaN(end.getTime()) || start > end) return;
+
+    const removeSet = new Set<string>();
+    const cursor = new Date(start);
+    while (cursor <= end) {
+      const y = cursor.getFullYear();
+      const m = String(cursor.getMonth() + 1).padStart(2, "0");
+      const d = String(cursor.getDate()).padStart(2, "0");
+      removeSet.add(`${y}-${m}-${d}`);
+      cursor.setDate(cursor.getDate() + 1);
+    }
+
+    setAcademicData((prev) => ({
+      ...prev,
+      holidays: prev.holidays.filter((h) => !removeSet.has(h.date)),
+    }));
+
+    setStatusMsg({
+      type: "info",
+      text: `🔄 ${bulkHolidayStart} 〜 ${bulkHolidayEnd} の休講設定を一括解除し、授業回数を再計算しました。`,
     });
   };
 
@@ -838,14 +915,14 @@ export default function Home() {
             </div>
           </section>
 
-          {/* 右1カラム：学期期間・休講のかんたん設定 */}
+          {/* 右1カラム：学期期間・長期休みのかんたん設定 */}
           <section className="bg-gradient-to-br from-indigo-50/80 to-sky-50/80 p-5 rounded-xl shadow-sm border border-indigo-200 flex flex-col justify-between space-y-3">
             <div>
               <h2 className="text-base font-bold text-indigo-950 flex items-center gap-2 mb-1">
-                <span>⚙️</span> 学期期間のかんたん設定
+                <span>⚙️</span> 学期期間・長期休み設定
               </h2>
               <p className="text-xs text-slate-600 leading-relaxed mb-3">
-                開始日・終了日を選ぶと第1回〜第15回を自動計算します。休講日はカレンダー上の<strong>「休」ボタン</strong>を1回押すだけで切り替えられます。
+                開始日・終了日を選ぶと第1回〜第15回を自動計算します。休講日は<strong>「長期休み一括追加」</strong>か各日の<strong>「休」ボタン</strong>で設定できます。
               </p>
 
               <div className="space-y-2.5 text-xs">
@@ -892,6 +969,51 @@ export default function Home() {
                       }
                       className="flex-1 border border-slate-300 rounded px-1.5 py-1 text-[11px]"
                     />
+                  </div>
+                </div>
+
+                {/* 長期休み・連休の一括追加 */}
+                <div className="bg-white/90 p-2.5 rounded-lg border border-sky-200 space-y-1.5">
+                  <div className="font-bold text-sky-900">
+                    🏖️ 長期休み・連休を一括設定
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="date"
+                      value={bulkHolidayStart}
+                      onChange={(e) => setBulkHolidayStart(e.target.value)}
+                      className="flex-1 border border-slate-300 rounded px-1.5 py-1 text-[11px]"
+                    />
+                    <span className="text-slate-400">〜</span>
+                    <input
+                      type="date"
+                      value={bulkHolidayEnd}
+                      onChange={(e) => setBulkHolidayEnd(e.target.value)}
+                      className="flex-1 border border-slate-300 rounded px-1.5 py-1 text-[11px]"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    value={bulkHolidayName}
+                    onChange={(e) => setBulkHolidayName(e.target.value)}
+                    placeholder="名称（例：冬休み、GW、春休み）"
+                    className="w-full border border-slate-300 rounded px-2 py-1 text-[11px]"
+                  />
+                  <div className="flex items-center gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={handleAddBulkHolidays}
+                      className="flex-1 bg-sky-600 hover:bg-sky-700 text-white font-bold py-1.5 rounded text-[11px] transition"
+                    >
+                      一括で休講にする
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleRemoveBulkHolidays}
+                      className="px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-bold py-1.5 rounded text-[11px] transition"
+                    >
+                      解除
+                    </button>
                   </div>
                 </div>
               </div>
