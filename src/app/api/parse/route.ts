@@ -58,10 +58,20 @@ const MODEL_CANDIDATES = [
   "gemini-2.0-flash",
 ];
 
+type ClassSessionInput = {
+  semester: string;
+  dayOfWeek: string;
+  sessionNumber: number;
+  date: string;
+};
+
 export async function POST(request: Request) {
   try {
     const body = await request.json();
     const rawText = typeof body?.rawText === "string" ? body.rawText.trim() : "";
+    const classSessions: ClassSessionInput[] = Array.isArray(body?.classSessions)
+      ? body.classSessions
+      : [];
 
     if (!rawText) {
       return NextResponse.json(
@@ -74,11 +84,30 @@ export async function POST(request: Request) {
 
     if (apiKey) {
       const ai = new GoogleGenAI({ apiKey });
-      const prompt = `以下のシラバスや連絡文から、カレンダー日程（課題期限・テスト日程・オンデマンド日程）と時間割情報（科目名・単位数・評価基準）を抽出してください。
+
+      const sessionMapText =
+        classSessions.length > 0
+          ? `\n【参考：授業回と日付の対応表】\n${classSessions
+              .map(
+                (s) =>
+                  `${s.semester} ${s.dayOfWeek}曜 第${s.sessionNumber}回 = ${s.date}`
+              )
+              .join("\n")}\n`
+          : "";
+
+      const prompt = `あなたは大学のスケジュール管理AIです。以下のシラバスや連絡文から、カレンダー日程（課題期限・テスト日程・オンデマンド日程）と時間割情報（科目名・単位数・評価基準）を抽出してください。
+
+【抽出ルール】
 - 年がない日付は2026年（YYYY-MM-DD）、4〜9月は前期、10〜3月は後期。
+- **シラバスの「授業計画」「講義日程」「学事日程」の中に、「試験」「テスト」「小テスト」「中間試験」「期末試験」「確認テスト」「レポート提出」「オンデマンド」などの記載がある場合は、すべて漏れなく calendarEvents に抽出してください。**
+- 授業計画に具体的な日付がなく「第8回：中間テスト」「第14回：期末試験」のように回数（第N回）で書かれている場合は、下の対応表を使ってその科目の曜日・学期に該当する実際の日付（YYYY-MM-DD）に変換してください。
+- カテゴリは必ず以下の3つのいずれかにしてください：
+  - "テスト日程"（「試験」「テスト」「小テスト」「中間試験」「期末試験」「確認テスト」など）
+  - "課題期限"（「レポート」「課題」「提出」など）
+  - "オンデマンド日程"（「オンデマンド」「動画配信」など）
 - 曜日・時限が不明な場合は月曜1限、単位数不明は2、評価基準不明は「シラバス記載の評価基準（要確認）」とする。
 - 授業情報がない日程連絡のみの場合、timetableCoursesは空配列[]にする。
-
+${sessionMapText}
 【入力】
 ${rawText}`;
 
